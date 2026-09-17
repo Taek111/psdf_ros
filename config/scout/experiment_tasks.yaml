@@ -1,0 +1,29 @@
+# Each planner attempts each segment 100 times (900 attempts in total).
+# Nominal poses; autorun adds Gaussian x/y/yaw noise before each trial reset.
+frame_id: map
+robot_model_name: scout
+planners: [psdf,teb,rda]
+poses:
+  A: {x: 1.890, y: -0.0459, z: 0.01, yaw: -0.2}
+  B: {x: 9.2848, y: -1.1449, z: 0.01, yaw: 0.0}
+  C: {x: 14.8377, y: -0.333, z: 0.01, yaw: 0.0}
+  D: {x: 27.436, y: -0.150, z: 0.01, yaw: 0.0}
+tasks:
+  - {name: A_to_B, start: A, goal: B, trials: 1}
+  - {name: B_to_C, start: B, goal: C, trials: 1}
+  - {name: C_to_D, start: C, goal: D, trials: 1}
+limits:
+  navigation_timeout_sec: 100.0  # ROS simulation time, excluding reset/startup
+  wall_timeout_sec: 600.0       # wall-clock watchdog, not a navigation metric
+  startup_timeout_sec: 120.0
+  localization_timeout_sec: 20.0
+  localization_position_tolerance: 0.20
+  localization_yaw_tolerance: 0.15
+  reset_settle_sec: 2.0         # 2s settling + 1s goal delay; readiness time is additional
+  goal_send_delay_sec: 1.0     # after reset/controller readiness, excluded from navigation
+  goal_xy_tolerance: 0.40     # goal-centered radius in meters; trial success ignores yaw
+  goal_yaw_tolerance: 0.20    # controller setting only; autorun does not wait for alignment
+  stuck_window_sec: 10.0
+  min_progress_m: 0.05
+  min_cmd_vel: 0.00001        # reference: stalled while commanding motion, outside goal XY
+  solver_failure_limit: 20

@@ -9,28 +9,71 @@
     <arg name="config_dir" default="$(find psdf_ros)/config/scout" />
     <arg name="use_rviz" default="true" />
     <arg name="use_move_base" default="true" />
+    <arg name="use_amcl" default="false" />
+    <!-- Disable this bridge if the simulator already broadcasts odom -> base_link. -->
+    <arg name="publish_odom_tf" default="true" />
+    <arg name="odom_topic" default="/odom" />
     <arg name="x" default="0.0"/>
     <arg name="y" default="0.0"/>
-    <arg name="z" default="0.0"/>
+    <arg name="z" default="0.01"/>
     <arg name="yaw" default="0.0"/>
+
+    <!-- Reset the robot on startup; respawn mode also replaces its Gazebo plugins. -->
+    <!-- A/B/C/D use experiment_tasks.yaml; custom keeps x/y/z/yaw below. -->
+    <arg name="spawn_point" default="custom" />
+    <arg name="spawn_points_file" default="$(find psdf_ros)/config/scout/experiment_tasks.yaml" />
+    <arg name="respawn_robot" default="true" />
+    <arg name="reset_mode" default="reset" />
+    <arg name="reset_cmd_vel_topic" default="/cmd_vel" />
+    <arg name="gazebo_model_name" default="scout" />
+    <arg name="robot_description_param" default="/robot_description" />
+    <include if="$(arg respawn_robot)" file="$(find psdf_ros)/launch/scout/respawn_scout.launch">
+      <arg name="model_name" value="$(arg gazebo_model_name)" />
+      <arg name="spawn_point" value="$(arg spawn_point)" />
+      <arg name="spawn_points_file" value="$(arg spawn_points_file)" />
+      <arg name="reset_mode" value="$(arg reset_mode)" />
+      <arg name="reset_cmd_vel_topic" value="$(arg reset_cmd_vel_topic)" />
+      <arg name="odom_topic" value="$(arg odom_topic)" />
+      <arg name="robot_namespace" value="$(arg robot_namespace)" />
+      <arg name="robot_description_param" value="$(arg robot_description_param)" />
+      <arg name="x" value="$(arg x)" />
+      <arg name="y" value="$(arg y)" />
+      <arg name="z" value="$(arg z)" />
+      <arg name="yaw" value="$(arg yaw)" />
+      <arg name="reset_amcl" value="$(eval arg('use_amcl') and arg('use_move_base'))" />
+    </include>
 
     <!-- Load robot footprint params (used by costmaps) -->
     <rosparam file="$(arg config_dir)/robot_footprint.yaml" command="load" />
 
     <!-- Navigation stack with TEB local planner -->
     <group if="$(arg use_move_base)">
+        <!-- Scout Gazebo publishes world poses on /odom with broadcastTF=false. -->
+        <node if="$(arg publish_odom_tf)" pkg="psdf_ros" type="odom_to_tf.py"
+              name="odom_to_tf" output="screen">
+            <remap from="odom" to="$(arg odom_topic)" />
+        </node>
+
+        <!-- Ground truth localization assumes map and Gazebo world are aligned.
+             Keep odom in the TF chain for the local costmap. -->
+        <node unless="$(arg use_amcl)" pkg="tf2_ros" type="static_transform_publisher"
+              name="map_to_odom" args="0 0 0 0 0 0 1 map odom" />
+
         <!-- Map server (if using a static map)-->
         <node name="map_server" pkg="map_server" type="map_server" 
               args="$(find psdf_ros)/assets/maps/corridor_world.yaml" output="screen" />
         
-        <!-- AMCL for localization -->
-        <node pkg="amcl" type="amcl" name="amcl" output="screen">
+        <!-- Optional scan-based localization instead of Gazebo ground truth. -->
+        <node if="$(arg use_amcl)" pkg="amcl" type="amcl" name="amcl" output="screen">
             <!-- Initial pose estimate -->
             <param name="initial_pose_x" value="$(arg x)"/>
             <param name="initial_pose_y" value="$(arg y)"/>
             <param name="initial_pose_a" value="$(arg yaw)"/>
             
             <!-- AMCL parameters -->
+            <param name="odom_frame_id" value="odom"/>
+            <param name="base_frame_id" value="base_link"/>
+            <param name="global_frame_id" value="map"/>
             <param name="min_particles" value="100"/>
             <param name="max_particles" value="500"/>
             <param name="update_min_d" value="0.2"/>
@@ -61,8 +104,8 @@
             <!-- TEB local planner parameters -->
             <rosparam file="$(arg config_dir)/teb_local_planner.yaml" command="load" />
             
-            <!-- Remap cmd_vel to cmd_vel_fake -->
-            <remap from="cmd_vel" to="/cmd_vel_fake" />
+            <!-- Uncomment to inspect commands without sending them to Gazebo. -->
+            <!-- <remap from="cmd_vel" to="/cmd_vel_fake" /> -->
 
             <!-- Robot footprint for costmaps -->
             <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml"/>
@@ -70,16 +113,15 @@
     </group>
     
     <!-- line segments to obstacles -->
-    <!-- <node name="line_segments_to_obstacles" pkg="psdf_ros" type="line_segments_to_obstacles.py">
+    <node name="line_segments_to_obstacles" pkg="psdf_ros" type="line_segments_to_obstacles.py">
         <remap from="/rda_obstacles" to="/move_base/TebLocalPlannerROS/obstacles"/>
-    </node> -->
+    </node>
 
     <!-- Visualization (optional) -->
-    <!-- <group if="$(arg use_rviz)">
+    <group if="$(arg use_rviz)">
         <node name="rviz" pkg="rviz" type="rviz" 
               args="-d $(find psdf_ros)/rviz/psdf_navigation.rviz" 
               output="screen" />
-    </group> -->
+    </group>
 
 </launch>
-

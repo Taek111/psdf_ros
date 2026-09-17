@@ -6,13 +6,13 @@ ref_ds: 0.1
 
 # Costs
 Q: [10.0, 10.0, 1.0]
-R: [1.0, 1.0]
+R: [5.0, 0.2]
 terminal_weight: 0.2
 
 # Safety and limits
-d_safe: 0.001
-vmax: 0.8
-vmin: -0.5
+d_safe: 0.005
+vmax: 0.6
+vmin: -0.6
 omegamax: 2.0 
 omegamin: -2.0
 

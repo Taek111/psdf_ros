@@ -14,3 +14,4 @@ acados_ocp.json
 
 # Experiment/log artifacts
 exp/*.bag
+/experiments/

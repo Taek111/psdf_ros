@@ -55,6 +55,7 @@ class PsdfRosParams:
         def gp(name: str, default):
             return rospy.get_param(f"{ns}{name}", default)
 
+        defaults = cls()
         params = cls(
             horizon=gp("horizon", cls.horizon),
             dt=gp("dt", cls.dt),
@@ -77,8 +78,8 @@ class PsdfRosParams:
             steering_min=gp("steering_min", cls.steering_min),
             steering_max=gp("steering_max", cls.steering_max),
             initial_steering=gp("initial_steering", cls.initial_steering),
-            Q=gp("Q", cls.Q),
-            R=gp("R", cls.R),
+            Q=gp("Q", defaults.Q),
+            R=gp("R", defaults.R),
             terminal_weight=gp("terminal_weight", cls.terminal_weight),
             approach_slowdown=gp("approach_slowdown", cls.approach_slowdown),
             slowdown_radius=gp("slowdown_radius", cls.slowdown_radius),

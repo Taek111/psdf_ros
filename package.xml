@@ -94,6 +94,28 @@
   <exec_depend>costmap_converter</exec_depend>
   <exec_depend>ackermann_msgs</exec_depend>
   <exec_depend>carla_msgs</exec_depend>
+  <exec_depend>actionlib</exec_depend>
+  <exec_depend>actionlib_msgs</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
+  <exec_depend>gazebo_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>controller_manager_msgs</exec_depend>
+  <exec_depend>move_base_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>roslaunch</exec_depend>
+  <exec_depend>rosnode</exec_depend>
+  <exec_depend>rosgraph</exec_depend>
+  <exec_depend>python3-rospkg</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>amcl</exec_depend>
+  <exec_depend>map_server</exec_depend>
+  <exec_depend>move_base</exec_depend>
+  <exec_depend>gazebo_ros</exec_depend>
+  <exec_depend>pointcloud_to_laserscan</exec_depend>
+  <exec_depend>scout_gazebo_sim</exec_depend>
+  <exec_depend>teb_local_planner</exec_depend>
+  <exec_depend>rda_ros</exec_depend>
+  <test_depend>python3-nose</test_depend>
 
 
   <!-- The export tag contains other, unspecified, tags -->

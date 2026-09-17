@@ -33,18 +33,22 @@ void PSDFLocalPlanner::initialize(std::string name, tf2_ros::Buffer* tf, costmap
   private_nh.param("goal_tolerance_yaw", goal_tolerance_yaw_, goal_tolerance_yaw_);
   private_nh.param("service_timeout", service_timeout_, service_timeout_);
   
-  // Initialize service client (persistent to reduce overhead)
-  mpc_client_ = nh_.serviceClient<psdf_ros::PsdfMpc>(service_name_, /*persistent=*/true);
-
   // Subscribe to odometry for current velocity
   odom_sub_ = nh_.subscribe<nav_msgs::Odometry>(odom_topic_, 10, &PSDFLocalPlanner::odomCallback, this);
   
-  // Wait for service (use WallDuration to avoid sim-time stalls)
-  if (!ros::service::waitForService(service_name_, service_timeout_)) {
+  // The numeric overload takes milliseconds; this parameter is in seconds.
+  if (!ros::service::waitForService(service_name_, ros::Duration(service_timeout_))) {
     ROS_WARN_STREAM("PSDFLocalPlanner: service " << service_name_ << " not available yet.");
   } else {
-    ROS_INFO_STREAM("PSDFLocalPlanner: connected to service " << service_name_);
-    service_availiable_ = true;
+    // A persistent client created before the server is ready remains invalid.
+    mpc_client_ = nh_.serviceClient<psdf_ros::PsdfMpc>(service_name_, /*persistent=*/true);
+    service_availiable_ = mpc_client_.isValid();
+    if (service_availiable_) {
+      ROS_INFO_STREAM("PSDFLocalPlanner: connected to service " << service_name_);
+    } else {
+      ROS_WARN_STREAM("PSDFLocalPlanner: could not connect to service " << service_name_
+                      << "; will retry.");
+    }
   }
   
   initialized_ = true;
@@ -78,10 +82,10 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
     return false;
   }
 
-  // Ensure service is available; re-check using wall time to handle late startup
-  if (!service_availiable_) {
-    // Try to (re)discover service without blocking move_base
-    if (!ros::service::waitForService(service_name_, service_timeout_)) {
+  // Recover late or restarted services without waiting through control cycles.
+  if (!service_availiable_ || !mpc_client_.isValid()) {
+    service_availiable_ = false;
+    if (!ros::service::exists(service_name_, false)) {
       ROS_WARN_THROTTLE(1.0, "PSDFLocalPlanner: service %s unavailable; holding position", service_name_.c_str());
       // Degrade gracefully: publish zero command but report success to avoid controller aborts
       cmd_vel = geometry_msgs::Twist();
@@ -90,7 +94,13 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
     // Recreate client to force a fresh connection
     mpc_client_.shutdown();
     mpc_client_ = nh_.serviceClient<psdf_ros::PsdfMpc>(service_name_, /*persistent=*/true);
-    service_availiable_ = true; 
+    service_availiable_ = mpc_client_.isValid();
+    if (!service_availiable_) {
+      ROS_WARN_THROTTLE(1.0, "PSDFLocalPlanner: could not connect to service %s; holding position",
+                        service_name_.c_str());
+      cmd_vel = geometry_msgs::Twist();
+      return true;
+    }
     ROS_INFO_THROTTLE(1.0, "PSDFLocalPlanner: service %s available", service_name_.c_str());
   }
   
@@ -153,8 +163,17 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
   ref_path.poses = transformed_plan;
   srv.request.reference_path = ref_path;
   ROS_INFO_THROTTLE(1.0, "PSDFLocalPlanner: reference_path: %zu", ref_path.poses.size());
-  // Call PSDF-MPC service with timeout
-  if (mpc_client_.call(srv) && srv.response.success) {
+  // service_timeout_ bounds startup discovery, not this synchronous service call.
+  if (!mpc_client_.call(srv)) {
+    ROS_WARN_THROTTLE(1.0, "PSDFLocalPlanner: MPC service %s transport call failed; holding position and reconnecting",
+                      service_name_.c_str());
+    mpc_client_.shutdown();
+    service_availiable_ = false;
+    cmd_vel = geometry_msgs::Twist();
+    return true;
+  }
+
+  if (srv.response.success) {
     cmd_vel = srv.response.cmd_vel.twist;
     
     // Log velocity commands for debugging
@@ -162,7 +181,8 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
                        cmd_vel.linear.x, cmd_vel.angular.z);
     return true;
   } else {
-    ROS_WARN_THROTTLE(1.0, "PSDFLocalPlanner: MPC service call failed or returned failure; holding position");
+    ROS_WARN_THROTTLE(1.0, "PSDFLocalPlanner: MPC service %s returned success=false; holding position",
+                      service_name_.c_str());
     // Degrade gracefully: hold position until service becomes available/healthy
     cmd_vel = geometry_msgs::Twist();
     return true;

@@ -1,0 +1,77 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_dir" default="$(find psdf_ros)/config/scout" />
+  <arg name="experiment_config" default="$(arg config_dir)/experiment_tasks.yaml" />
+  <!-- Trials per planner and segment; 0 preserves the experiment YAML. -->
+  <arg name="trials" default="0" />
+  <!-- Independent zero-mean Gaussian noise per trial: x (m), y (m), yaw (rad). -->
+  <arg name="initial_pose_stddev" default="[0.02, 0.02, 0.05]" />
+  <arg name="output_dir" default="$(find psdf_ros)/experiments" />
+  <arg name="autostart" default="true" />
+  <arg name="use_rviz" default="true" />
+  <arg name="launch_gazebo" default="true" />
+  <arg name="use_amcl" default="true" />
+  <arg name="spawn_x" default="1.890" />
+  <arg name="spawn_y" default="-0.0459" />
+  <arg name="spawn_z" default="0.01" />
+  <arg name="spawn_yaw" default="-0.2" />
+  <!-- Disable this bridge if another node broadcasts odom -> base_link. -->
+  <arg name="publish_odom_tf" default="true" />
+  <arg name="odom_topic" default="/odom" />
+  <arg name="scan_topic" default="/scan" />
+  <arg name="world_name" default="$(find psdf_ros)/assets/worlds/corridor_world.world" />
+  <param name="use_sim_time" value="true" />
+
+  <include if="$(arg launch_gazebo)" file="$(find psdf_ros)/launch/scout/scout_gazebo.launch">
+    <arg name="world_name" value="$(arg world_name)" />
+    <arg name="use_rviz" value="false" />
+    <arg name="robot_namespace" value="" />
+    <arg name="x" value="$(arg spawn_x)" />
+    <arg name="y" value="$(arg spawn_y)" />
+    <arg name="z" value="$(arg spawn_z)" />
+    <arg name="yaw" value="$(arg spawn_yaw)" />
+  </include>
+
+  <!-- Keep odometry TF alive while the runner restarts trial controllers. -->
+  <node if="$(arg publish_odom_tf)" name="odom_to_tf" pkg="psdf_ros"
+        type="odom_to_tf.py" output="screen">
+    <remap from="odom" to="$(arg odom_topic)" />
+  </node>
+
+  <node name="map_server" pkg="map_server" type="map_server"
+        args="$(find psdf_ros)/assets/maps/corridor_world.yaml" output="log" />
+  <node unless="$(arg use_amcl)" name="map_to_odom" pkg="tf2_ros"
+        type="static_transform_publisher" args="0 0 0 0 0 0 1 map odom" />
+  <node if="$(arg use_amcl)" name="amcl" pkg="amcl" type="amcl" output="log" clear_params="true">
+    <param name="initial_pose_x" value="$(arg spawn_x)" />
+    <param name="initial_pose_y" value="$(arg spawn_y)" />
+    <param name="initial_pose_a" value="$(arg spawn_yaw)" />
+    <param name="odom_frame_id" value="odom" />
+    <param name="base_frame_id" value="base_link" />
+    <param name="global_frame_id" value="map" />
+    <remap from="scan" to="$(arg scan_topic)" />
+    <param name="min_particles" value="100" />
+    <param name="max_particles" value="500" />
+    <param name="update_min_d" value="0.2" />
+    <param name="update_min_a" value="0.2" />
+    <param name="resample_interval" value="1" />
+    <param name="transform_tolerance" value="0.1" />
+    <param name="recovery_alpha_slow" value="0.0" />
+    <param name="recovery_alpha_fast" value="0.0" />
+  </node>
+
+  <node name="experiment_runner" pkg="psdf_ros" type="experiment_runner.py" output="screen" clear_params="true">
+    <param name="experiment_config" value="$(arg experiment_config)" />
+    <param name="trials" value="$(arg trials)" type="int" />
+    <rosparam param="initial_pose_stddev" subst_value="true">$(arg initial_pose_stddev)</rosparam>
+    <param name="config_dir" value="$(arg config_dir)" />
+    <param name="odom_topic" value="$(arg odom_topic)" />
+    <param name="scan_topic" value="$(arg scan_topic)" />
+    <param name="use_amcl" value="$(arg use_amcl)" />
+    <param name="output_dir" value="$(arg output_dir)" />
+    <param name="autostart" value="$(arg autostart)" />
+  </node>
+
+  <node if="$(arg use_rviz)" name="rviz" pkg="rviz" type="rviz"
+        args="-d $(find psdf_ros)/rviz/psdf_navigation.rviz" output="screen" />
+</launch>

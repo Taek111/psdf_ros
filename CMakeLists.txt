@@ -185,6 +185,10 @@ install(FILES psdf_local_planner_plugin.xml
 catkin_install_python(PROGRAMS
   src/psdf_ros_node.py
   scripts/scout/line_segments_to_obstacles.py
+  scripts/scout/odom_to_tf.py
+  scripts/scout/respawn_scout.py
+  scripts/scout/experiment_runner.py
+  scripts/scout/rda_mpc_service.py
   scripts/carla/carla_obstacle_detector.py
   scripts/carla/carla_localization.py
   scripts/carla/carla_map_generation.py
@@ -269,3 +273,9 @@ install(DIRECTORY assets/worlds/
 
 ## Add folders to be run by python nosetests
 # catkin_add_nosetests(test)
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_nosetests(test/test_experiment.py)
+  catkin_add_nosetests(test/test_scout_respawn.py)
+  catkin_add_nosetests(test/test_navigation_shutdown.py)
+  catkin_add_nosetests(test/test_worker_pool.py)
+endif()

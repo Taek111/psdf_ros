@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_dir" default="$(find psdf_ros)/config/scout" />
+  <arg name="experiment_config" default="$(arg config_dir)/experiment_tasks.yaml" />
+  <!-- 0 keeps each task's YAML count; a positive value overrides all segments. -->
+  <arg name="trials" default="0" />
+  <arg name="initial_pose_stddev" default="[0.02, 0.02, 0.05]" />
+  <arg name="output_dir" default="$(find psdf_ros)/experiments" />
+  <arg name="autostart" default="true" />
+  <arg name="use_rviz" default="true" />
+  <arg name="launch_gazebo" default="true" />
+  <arg name="use_amcl" default="true" />
+  <arg name="spawn_x" default="1.890" />
+  <arg name="spawn_y" default="-0.0459" />
+  <arg name="spawn_z" default="0.01" />
+  <arg name="spawn_yaw" default="-0.2" />
+  <arg name="publish_odom_tf" default="true" />
+  <arg name="odom_topic" default="/odom" />
+  <arg name="scan_topic" default="/scan" />
+  <arg name="world_name" default="$(find psdf_ros)/assets/worlds/corridor_world.world" />
+  <include file="$(find psdf_ros)/launch/scout/scout_experiment_autorun.launch">
+    <arg name="config_dir" value="$(arg config_dir)" />
+    <arg name="experiment_config" value="$(arg experiment_config)" />
+    <arg name="trials" value="$(arg trials)" />
+    <arg name="initial_pose_stddev" value="$(arg initial_pose_stddev)" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="autostart" value="$(arg autostart)" />
+    <arg name="use_rviz" value="$(arg use_rviz)" />
+    <arg name="launch_gazebo" value="$(arg launch_gazebo)" />
+    <arg name="use_amcl" value="$(arg use_amcl)" />
+    <arg name="spawn_x" value="$(arg spawn_x)" />
+    <arg name="spawn_y" value="$(arg spawn_y)" />
+    <arg name="spawn_z" value="$(arg spawn_z)" />
+    <arg name="spawn_yaw" value="$(arg spawn_yaw)" />
+    <arg name="publish_odom_tf" value="$(arg publish_odom_tf)" />
+    <arg name="odom_topic" value="$(arg odom_topic)" />
+    <arg name="scan_topic" value="$(arg scan_topic)" />
+    <arg name="world_name" value="$(arg world_name)" />
+  </include>
+</launch>

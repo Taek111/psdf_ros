@@ -24,12 +24,14 @@ from nav_msgs.msg import Path
 from psdf_ros.srv import PsdfMpc, PsdfMpcResponse
 from tf.transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker
+from diagnostic_msgs.msg import DiagnosticArray
 
 # Import separated modules
 from psdf_ros.core.psdf_optimizer import PSDFOptimizer, PSDFOptimizerConfig
 from psdf_ros.core.utils import DifferentialDriveSystem, AckermannSystem, State
 from psdf_ros.core.obstacle_detector import line_segments_to_edgeclusters
 from psdf_ros.core.ros_params import PsdfRosParams
+from psdf_ros.core.solver_timing import publish_solver_timing
 
 
 class PSDFRosNode:
@@ -79,6 +81,10 @@ class PSDFRosNode:
         self.ref_pub = rospy.Publisher('psdf_ref_path', Path, queue_size=1, latch=True)
         # Publisher: optimized solution trajectory path
         self.sol_path_pub = rospy.Publisher('psdf_solution_path', Path, queue_size=1, latch=True)
+        timing_topic = rospy.get_param('~solver_timing_topic', '')
+        self.timing_pub = (rospy.Publisher(timing_topic, DiagnosticArray, queue_size=100)
+                           if timing_topic else None)
+        self.timing_run_id = rospy.get_param('~solver_timing_run_id', '')
         self.service = rospy.Service('/psdf_mpc', PsdfMpc, self.handle_service)
         # Path to save successful solve times as CSV
         self.solve_times_csv_path = rospy.get_param('~solve_times_csv', os.path.join(os.path.expanduser('~/.ros'), 'psdf_solve_times.csv'))
@@ -413,7 +419,15 @@ class PSDFRosNode:
             ref_trajectory = self.build_reference_trajectory(req.reference_path, state)
             
             # Solve optimization problem
-            success, u_opt, x_traj, info = self.optimizer.solve(state, ref_trajectory)
+            solve_started = time.perf_counter()
+            solve_success = False
+            try:
+                success, u_opt, x_traj, info = self.optimizer.solve(state, ref_trajectory)
+                solve_success = bool(success)
+            finally:
+                duration = time.perf_counter() - solve_started
+                publish_solver_timing(self.timing_pub, 'psdf', self.timing_run_id,
+                                     duration, solve_success, 'PSDFOptimizer.solve')
             
 
             vehicle_model = self.params.vehicle_model
@@ -746,6 +760,8 @@ class PSDFRosNode:
 
     def save_solve_times_csv(self):
         """Save successful solve times to CSV at configured path."""
+        if not self.solve_times_csv_path:
+            return
         try:
             csv_path = self.solve_times_csv_path
             os.makedirs(os.path.dirname(csv_path), exist_ok=True)

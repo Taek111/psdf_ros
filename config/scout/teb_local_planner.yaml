@@ -11,7 +11,7 @@ TebLocalPlannerROS:
   acc_lim_theta: 3.0
 
   # 궤적 시간 해상도
-  dt_ref: 0.2
+  dt_ref: 0.1
   dt_hysteresis: 0.05
   global_plan_overwrite_orientation: false
   max_global_plan_lookahead_dist: 1.5
@@ -23,8 +23,8 @@ TebLocalPlannerROS:
 
    # === 장애물/여유 (TEB 내부 소프트 여유) ===
   include_costmap_obstacles: false
-  min_obstacle_dist: 0.001        
-  inflation_dist: 0.2         # min보다 커야 부드러운 유도 효과↑
+  min_obstacle_dist: 0.1       
+  inflation_dist: 0.2       # min보다 커야 부드러운 유도 효과↑
   obstacle_cost_exponent: 20.0    # 가까울수록 비용 급격히↑
   obstacle_poses_affected: 20     # 15 → 8 (과도한 상호작용 완화)
   costmap_obstacles_behind_robot_dist: 0.01
@@ -43,7 +43,7 @@ TebLocalPlannerROS:
   # 풋프린트 모델 (TEB 내부 충돌체크)
   footprint_model:
     type: "polygon"               # point, circle, line, two_circles, polygon
-    vertices: [[0.30, 0.30], [0.30, -0.30], [-0.30, -0.30], [-0.30, 0.30]]
+    vertices: [[0.30, 0.29], [0.30, -0.29], [-0.30, -0.29], [-0.30, 0.29]]
     # is_footprint_dynamic: false  # 필요시 동적 업데이트
 
   # === 초기화/리커버리 ===

@@ -6,7 +6,11 @@
     <arg name="world_name" default="$(find psdf_ros)/assets/worlds/corridor_world.world"/>
     <!-- <arg name="world_name" default="$(find scout_gazebo_sim)/worlds/clearpath_playpen.world"/> -->
     <!-- <arg name="world_name" default="$(find scout_gazebo_sim)worlds/weston_robot_empty.world"/> -->
-    <arg name="use_rviz" default="true" />
+    <arg name="use_rviz" default="false" />
+    <arg name="x" default="0.0" />
+    <arg name="y" default="0.0" />
+    <arg name="z" default="0.01" />
+    <arg name="yaw" default="0.0" />
     <include file="$(find gazebo_ros)/launch/empty_world.launch">
         <arg name="world_name" value="$(arg world_name)"/>
         <arg name="paused" value="false"/>
@@ -18,10 +22,10 @@
 
     <include file="$(find scout_gazebo_sim)/launch/spawn_scout_mini.launch" output="log">
       <!-- initial pose -->
-      <arg name="x" default="0.0"/>
-      <arg name="y" default="0.0"/>
-      <arg name="z" default="0.01"/>
-      <arg name="yaw" default="0.0"/>
+      <arg name="x" value="$(arg x)"/>
+      <arg name="y" value="$(arg y)"/>
+      <arg name="z" value="$(arg z)"/>
+      <arg name="yaw" value="$(arg yaw)"/>
       <arg name="robot_namespace" value="$(arg robot_namespace)"/>
     </include>
     

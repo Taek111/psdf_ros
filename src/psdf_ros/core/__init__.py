@@ -1,9 +1,24 @@
 """Core PSDF-ROS modules shared across nodes."""
 
-from psdf_ros.core.psdf import PSDF  # noqa: F401
-from psdf_ros.core.psdf_wrapper import PSDFWrapper  # noqa: F401
-from psdf_ros.core.psdf_optimizer import PSDFOptimizer, PSDFOptimizerConfig  # noqa: F401
-from psdf_ros.core.obstacle_detector import line_segments_to_edgeclusters  # noqa: F401
+from importlib import import_module
+
+# Experiment orchestration and statistics do not require Torch/Acados. Preserve
+# the public exports while loading those optional heavy dependencies on demand.
+_MODULES = {
+    "PSDF": "psdf",
+    "PSDFWrapper": "psdf_wrapper",
+    "PSDFOptimizer": "psdf_optimizer",
+    "PSDFOptimizerConfig": "psdf_optimizer",
+    "line_segments_to_edgeclusters": "obstacle_detector",
+}
+
+
+def __getattr__(name):
+    if name not in _MODULES:
+        raise AttributeError(name)
+    value = getattr(import_module("psdf_ros.core." + _MODULES[name]), name)
+    globals()[name] = value
+    return value
 
 __all__ = [
     "PSDF",

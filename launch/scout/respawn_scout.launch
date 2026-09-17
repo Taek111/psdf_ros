@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- Use the URDF already loaded by scout_gazebo.launch; keep Gazebo running. -->
+  <arg name="model_name" default="scout" />
+  <!-- Pose reset avoids unloading Gazebo's drive, control, and GPU sensor plugins. -->
+  <arg name="reset_mode" default="reset" />
+  <arg name="reset_cmd_vel_topic" default="/cmd_vel" />
+  <arg name="odom_topic" default="/odom" />
+  <arg name="robot_namespace" default="/" />
+  <arg name="robot_description_param" default="/robot_description" />
+  <arg name="spawn_point" default="custom" />
+  <arg name="spawn_points_file" default="$(find psdf_ros)/config/scout/experiment_tasks.yaml" />
+  <arg name="x" default="0.0" />
+  <arg name="y" default="0.0" />
+  <arg name="z" default="0.01" />
+  <arg name="yaw" default="0.0" />
+  <arg name="reset_amcl" default="false" />
+
+  <node name="respawn_scout" pkg="psdf_ros" type="respawn_scout.py"
+        output="screen" required="true">
+    <param name="model_name" value="$(arg model_name)" />
+    <param name="reset_mode" value="$(arg reset_mode)" />
+    <param name="reset_cmd_vel_topic" value="$(arg reset_cmd_vel_topic)" />
+    <param name="odom_topic" value="$(arg odom_topic)" />
+    <param name="robot_namespace" value="$(arg robot_namespace)" />
+    <param name="robot_description_param" value="$(arg robot_description_param)" />
+    <param name="spawn_point" value="$(arg spawn_point)" type="str" />
+    <rosparam file="$(arg spawn_points_file)" command="load" param="spawn_config" />
+    <param name="x" value="$(arg x)" />
+    <param name="y" value="$(arg y)" />
+    <param name="z" value="$(arg z)" />
+    <param name="yaw" value="$(arg yaw)" />
+    <param name="reset_amcl" value="$(arg reset_amcl)" />
+    <param name="timeout" value="30.0" />
+    <!-- Same controllers as scout_gazebo_sim/launch/spawn_scout_mini.launch. -->
+    <rosparam param="controllers">
+      [scout_state_controller, scout_motor_fr_controller, scout_motor_fl_controller,
+       scout_motor_rl_controller, scout_motor_rr_controller]
+    </rosparam>
+  </node>
+</launch>

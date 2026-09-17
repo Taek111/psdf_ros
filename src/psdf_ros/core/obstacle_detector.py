@@ -1,5 +1,4 @@
 import numpy as np
-import torch
 from typing import List, Tuple, Optional
 import rospy
 from std_msgs.msg import Header
