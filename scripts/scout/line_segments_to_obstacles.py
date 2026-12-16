@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""
-LineSegmentList -> costmap_converter/ObstacleArrayMsg 변환 노드
+"""Convert laser line segments to rectangular polygon obstacles.
 
-- laser_line_extraction/LineSegmentList를 구독
-- 필요시 TF로 target frame(예: odom)으로 변환
-- 각 선분을 ObstacleMsg(Polygon: 두 점)로 변환하여 publish
+Transform each segment into the target frame and publish the four corners
+in a costmap_converter/ObstacleArrayMsg for TEB or RDA.
 """
 
 import rospy
@@ -51,7 +49,6 @@ class LineSegmentsToObstaclesNode:
 
             # Lookup transform target<-source at stamp
             stamp = getattr(msg.header, "stamp", rospy.Time(0)) or rospy.Time(0)
-            tf_stamped = None
             try:
                 use_time = stamp if self.use_msg_stamp else rospy.Time(0)
                 tf_stamped = self.tf_buffer.lookup_transform(target_frame, source_frame, use_time, rospy.Duration(0.3))
@@ -85,7 +82,7 @@ class LineSegmentsToObstaclesNode:
                 new_ls.end = [X2, Y2]
                 transformed_segments.append(new_ls)
 
-            # Use existing helper to create rectangle caps as edge clusters
+            # Expand each segment into a rectangular edge cluster.
             ec_msg = line_segments_to_edgeclusters(
                 transformed_segments,
                 d_safe=self.d_safe,
@@ -105,7 +102,7 @@ class LineSegmentsToObstaclesNode:
                 segs = cluster.segments
                 if len(segs) < 4:
                     continue
-                # Reconstruct CCW 4 vertices from edge order
+                # Reconstruct the four clockwise vertices from edge order.
                 verts = [
                     (segs[0].x1, segs[0].y1),
                     (segs[0].x2, segs[0].y2),
@@ -127,11 +124,6 @@ class LineSegmentsToObstaclesNode:
                     twc.twist.linear.x = default_vx
                     twc.twist.linear.y = default_vy
                     obs.velocities = twc
-                except Exception:
-                    pass
-
-                try:
-                    obs.oriented = False
                 except Exception:
                     pass
 

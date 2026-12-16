@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!-- Pluginlib export for PSDF local planner -->
-<library path="lib/libpsdf_local_planner">
-  <class name="psdf_local_planner/PSDFLocalPlanner"
+<library path="lib/libpsdf_ros_local_planner">
+  <class name="psdf_ros/PSDFLocalPlanner"
          type="psdf_ros::PSDFLocalPlanner"
          base_class_type="nav_core::BaseLocalPlanner">
     <description>

@@ -1,0 +1,16 @@
+# Global costmap parameters for move_base
+# Used for global path planning
+
+global_costmap:
+  global_frame: map
+  robot_base_frame: base_link
+  update_frequency: 1.0
+  publish_frequency: 0.5
+  static_map: true
+  transform_tolerance: 0.5
+
+# Inflation layer parameters
+inflation_layer:
+  enabled: true
+  cost_scaling_factor: 3.0
+  inflation_radius: 0.42

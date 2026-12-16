@@ -6,5 +6,6 @@ setup(
     version="0.1.0",
     packages=find_packages("src"),
     package_dir={"": "src"},
+    package_data={"psdf_ros.core": ["cuda/psdf.cu"]},
     install_requires=[],
 )

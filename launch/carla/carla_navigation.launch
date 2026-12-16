@@ -1,53 +1,51 @@
 <?xml version="1.0"?>
 <launch>
-    <!-- Scout Mini PSDF-MPC Integration Test Launch File -->
-    <!-- This launch file combines Scout Mini Gazebo simulation with PSDF-MPC local planner -->
-    
+    <!-- Ackermann parking in CARLA with Hybrid A* and PSDF-MPC. -->
+
     <!-- Arguments -->
     <arg name="robot_namespace" default="ego_vehicle"/>
     <arg name="config_dir" default="$(find psdf_ros)/config/carla" />
     <arg name="use_rviz" default="true" />
     <arg name="use_move_base" default="true" />
-    
+
     <!-- Optional: CARLA API-based localization (disabled by default) -->
     <arg name='host' default='localhost'/>
     <arg name='port' default='2000'/>
     <arg name='use_carla_localization' default='false'/>
-  
+
     <!-- Use CARLA /clock when running navigation alone -->
     <param name="/use_sim_time" value="true"/>
-  
+
     <!-- 1. PSDF-ROS Service Node -->
     <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="screen">
       <!-- Load planner params into node private namespace (~) -->
       <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" command="load" />
+      <param name="optimizer_config_file" value="$(arg config_dir)/psdf_local_planner.yaml" />
       <!-- robot_footprint path is used by node to read actual YAML -->
       <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml" />
     </node>
 
     <!-- 2. Load PSDF-MPC parameters for psdf_ros_node (private namespace) -->
     <rosparam file="$(arg config_dir)/robot_footprint.yaml" command="load" />
-    
+
     <!-- 3. Navigation stack with PSDF local planner -->
     <group if="$(arg use_move_base)">
         <!-- Map server (if using a static map)-->
-        <node name="map_server" pkg="map_server" type="map_server" 
+        <node name="map_server" pkg="map_server" type="map_server"
               args="$(find psdf_ros)/assets/maps/carla_parking_lot.yaml" output="log" />
-        
+
         <!-- Move base with PSDF local planner -->
         <node name="move_base" pkg="move_base" type="move_base" respawn="false" output="screen">
             <!-- Use PSDF local planner -->
-            <param name="base_local_planner" value="psdf_local_planner/PSDFLocalPlanner" />
+            <param name="base_local_planner" value="psdf_ros/PSDFLocalPlanner" />
 
             <!-- Explicitly set global planner to Hybrid A* plugin -->
             <param name="base_global_planner" value="hybrid_a_star/HybridAstarGlobalPlanner" />
 
-            <!-- Provide plugin-specific footprint YAML path for robustness -->
-            <param name="HybridAstarGlobalPlanner/robot_footprint_yaml" value="$(arg config_dir)/robot_footprint.yaml" />
-        
             <!-- Basic move_base parameters -->
             <rosparam file="$(arg config_dir)/move_base_params.yaml" command="load" />
-            
+            <param name="HybridAstarGlobalPlanner/robot_footprint_yaml" value="$(arg config_dir)/robot_footprint.yaml" />
+
             <!-- Costmap parameters -->
             <rosparam file="$(arg config_dir)/costmap_common_params.yaml" command="load" ns="global_costmap" />
             <rosparam file="$(arg config_dir)/costmap_common_params.yaml" command="load" ns="local_costmap" />
@@ -71,8 +69,8 @@
 
     <!-- 6. Visualization -->
     <group if="$(arg use_rviz)">
-        <node name="rviz" pkg="rviz" type="rviz" 
-              args="-d $(find psdf_ros)/rviz/carla_simulation.rviz" 
+        <node name="rviz" pkg="rviz" type="rviz"
+              args="-d $(find psdf_ros)/rviz/carla_simulation.rviz"
               output="screen" />
     </group>
 
@@ -80,5 +78,5 @@
     <include file="$(find psdf_ros)/launch/carla/carla_twist_to_control.launch">
         <arg name="role_name" value="ego_vehicle" />
     </include>
-   
+
 </launch>

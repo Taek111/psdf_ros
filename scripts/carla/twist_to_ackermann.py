@@ -1,29 +1,14 @@
 #!/usr/bin/env python3
-"""
-Twist → Ackermann bridge node for CARLA via ros-bridge.
+"""Convert PSDF Twist commands to AckermannDrive for CARLA.
 
-- Subscribes:
-  - /carla/<role_name>/twist (geometry_msgs/Twist)
-  - /carla/<role_name>/vehicle_status (carla_msgs/CarlaEgoVehicleStatus)
-- Publishes:
-  - /carla/<role_name>/ackermann_cmd (ackermann_msgs/AckermannDrive)
+Under /carla/<role_name>, subscribe to twist and vehicle_status and publish
+ackermann_cmd. Twist.linear.x is speed (m/s); Twist.angular.z is the steering
+angle (rad), not yaw rate. Vehicle status supplies the acceleration, jerk, and
+steering-rate estimates published with each command.
 
-Mapping from Twist:
-- speed                 = Twist.linear.x (m/s)
-- steering_angle        = Twist.angular.z (rad)
-
-Additional dynamics (computed each cycle using vehicle status):
-- acceleration          ≈ (v_target - v_current) / tau_speed (clipped)
-- jerk                  ≈ d(acceleration)/dt (clipped)
-- steering_angle_velocity ≈ (steer_target - steer_current) / tau_steer (clipped)
-
-Notes:
-- This node is meant to be used together with carla_ackermann_control, which
-  consumes AckermannDrive and performs PID-based throttle/brake computation.
-- Commands are published at a fixed rate (default 20 Hz) to keep the controller fed
-  even without new Twist messages.
-- Do NOT run the legacy `carla_twist_to_control` node simultaneously with this
-  bridge, as both will ultimately command the vehicle.
+The launch pairs this node with carla_cruise_controller.py, which consumes speed
+and steering angle. Commands repeat at the configured rate between Twist updates.
+Do not run the legacy carla_twist_to_control node alongside this controller pair.
 """
 
 import math
@@ -37,12 +22,10 @@ class TwistToAckermann:
     def __init__(self):
         rospy.init_node('twist_to_ackermann', anonymous=False)
 
-        # Parameters
         self.role_name = rospy.get_param('~role_name', 'ego_vehicle')
         self.input_topic = rospy.get_param('~input_topic', f'/carla/{self.role_name}/twist')
         self.output_topic = rospy.get_param('~output_topic', f'/carla/{self.role_name}/ackermann_cmd')
         self.status_topic = rospy.get_param('~status_topic', f'/carla/{self.role_name}/vehicle_status')
-        # timer-based publication rate
         self.control_rate_hz = float(rospy.get_param('~control_rate_hz', 20.0))
 
         # Optional scaling and clipping
@@ -51,7 +34,7 @@ class TwistToAckermann:
         # Optional steering limits (radians); leave unset to skip clipping
         self.steering_min = rospy.get_param('~steering_min', None)
         self.steering_max = rospy.get_param('~steering_max', None)
-        # Coerce empty-string placeholders to None for easier handling
+        # Treat empty strings as unset limits.
         if isinstance(self.steering_min, str) and self.steering_min.strip() == '':
             self.steering_min = None
         if isinstance(self.steering_max, str) and self.steering_max.strip() == '':
@@ -73,12 +56,10 @@ class TwistToAckermann:
         self.max_steering_velocity = float(rospy.get_param('~max_steering_velocity', 2.0))  # rad/s
         self.invert_steer_sign = bool(rospy.get_param('~invert_steer_sign', False))
 
-        # Publishers / Subscribers
         self.pub = rospy.Publisher(self.output_topic, AckermannDrive, queue_size=10)
         self.sub = rospy.Subscriber(self.input_topic, Twist, self._twist_cb, queue_size=10)
         self.status_sub = rospy.Subscriber(self.status_topic, CarlaEgoVehicleStatus, self._status_cb, queue_size=10)
 
-        # Internal state
         self._target_speed = 0.0
         self._target_steering = 0.0
         self._last_accel_cmd = 0.0
@@ -86,7 +67,6 @@ class TwistToAckermann:
         self._have_twist = False
         self._status = None  # type: CarlaEgoVehicleStatus | None
 
-        # 20 Hz (configurable) periodic publisher
         period = 1.0 / max(1e-3, self.control_rate_hz)
         self._timer = rospy.Timer(rospy.Duration.from_sec(period), self._on_timer)
 
@@ -95,7 +75,6 @@ class TwistToAckermann:
         )
 
     def _twist_cb(self, msg: Twist):
-        # Update target speed and steering from Twist
         target_speed = float(msg.linear.x) * self.speed_scale
 
         # Map angular.z -> steering angle (rad)
@@ -171,7 +150,6 @@ class TwistToAckermann:
                 steering_vel_cmd = (self._target_steering - current_steer_angle) / self.tau_steer
             steering_vel_cmd = max(-self.max_steering_velocity, min(self.max_steering_velocity, steering_vel_cmd))
 
-        # Prepare and publish command
         cmd = AckermannDrive()
         cmd.speed = self._target_speed
         cmd.steering_angle = self._target_steering
@@ -181,7 +159,6 @@ class TwistToAckermann:
 
         self.pub.publish(cmd)
 
-        # Bookkeeping for next cycle
         self._last_accel_cmd = accel_cmd
         self._last_publish_time = now
 

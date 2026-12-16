@@ -8,35 +8,25 @@ from parking_position import (
 )
 
 
-
 def valid_vehicle(bp: carla.ActorBlueprint) -> bool:
-    """Return True for valid non-bus/non-fire-truck 4-wheel vehicle blueprints.
-
-    - Keep only 4-wheel vehicles
-    - Exclude buses/microbuses and fire trucks by common blueprint id keywords
-    """
+    """Select four-wheel vehicles, excluding buses and fire trucks."""
     try:
-        # Must be a 4-wheel vehicle (exclude bikes, trucks, some buses)
         if int(bp.get_attribute('number_of_wheels')) != 4:
             return False
-        # Exclude buses/microbuses and fire trucks by blueprint id keywords
         bid = bp.id.lower()
         exclude_keywords = (
-            'bus',           # generic bus keyword if present in id
-            'coach',         # coaches
-            'volkswagen.t2', # VW T2 microbus
-            'firetruck',     # fire truck (no underscore variant)
-            'fire_truck',    # fire truck (underscore variant)
-            'fire-truck',    # fire truck (dash variant)
+            'bus',
+            'coach',
+            'volkswagen.t2',
+            'firetruck',
+            'fire_truck',
+            'fire-truck',
         )
         if any(k in bid for k in exclude_keywords):
             return False
         return True
     except Exception:
         return False
-
-
- 
 
 
 def spawn_static_vehicles(world: carla.World, num_random_vehicles: int) -> list:
@@ -66,12 +56,7 @@ def spawn_static_vehicles(world: carla.World, num_random_vehicles: int) -> list:
 
 
 def get_small_vehicle_blueprints(blueprint_library: carla.BlueprintLibrary) -> list:
-    """Return a filtered list of small 4-wheel vehicle blueprints.
-
-    Uses `valid_vehicle()` and further excludes common large vehicle categories
-    (pickup, van, suv, truck, ambulance). Falls back to all valid vehicles if
-    the filtered set is empty to ensure spawning proceeds.
-    """
+    """Prefer small vehicles, falling back to all valid four-wheel vehicles."""
     vehicle_bps = [bp for bp in blueprint_library.filter('vehicle') if valid_vehicle(bp)]
     if not vehicle_bps:
         return []
@@ -102,8 +87,7 @@ def spawn_fixed_small_vehicles(world: carla.World, transforms: list) -> list:
             try:
                 npc.set_simulate_physics(False)
             except Exception:
-                print("Failed to set simulate physics for actor", npc.id)
-                pass
+                rospy.logwarn("Failed to disable physics for actor %s", npc.id)
             spawned.append(npc)
     return spawned
 
@@ -117,10 +101,7 @@ def destroy_actors(actors: list) -> None:
 
 
 def set_bird_eye_view(world: carla.World, center: carla.Location = None, height: float = 60.0) -> None:
-    """주차 구역 상공에서 내려다보는 시점으로 Spectator 설정.
-
-    center가 None이면 parking_position.town04_bound의 중앙을 사용.
-    """
+    """Place the spectator above center, defaulting to the Town04 parking lot."""
     try:
         spectator = world.get_spectator()
         if center is None:
@@ -150,7 +131,7 @@ def run():
 
     client = carla.Client(host, port)
     client.set_timeout(timeout)
-    # 1) 브리지 서비스 준비 대기 (브리지가 월드 설정을 끝냈는지 신호로 활용)
+    # Wait for the bridge to initialize the world.
     try:
         rospy.loginfo('Waiting for CARLA bridge service /carla/get_blueprints (timeout=%.1fs)...', bridge_service_timeout)
         rospy.wait_for_service('/carla/get_blueprints', timeout=bridge_service_timeout)
@@ -164,7 +145,6 @@ def run():
         try:
             cur_map = world.get_map()
             if cur_map is not None:
-                # expected_town이 주어지면 맵 이름 일치까지 대기
                 if expected_town:
                     name = cur_map.name
                     if name == expected_town:
@@ -185,7 +165,7 @@ def run():
             rospy.logwarn('Failed to unload parked vehicles layer')
 
     actors = []
-    # 1) Spawn fixed small-vehicle obstacles at requested poses (yaw in degrees)
+    # Fixed scenario obstacles in CARLA coordinates; yaw is in degrees.
     fixed_transforms = [
         carla.Transform(
             carla.Location(x=288.258, y=-231.371, z=0.3),
@@ -193,24 +173,23 @@ def run():
         ),
         carla.Transform(
             carla.Location(x=283.808, y=-221.455, z=0.3),
-            carla.Rotation(pitch=0.0, yaw=-95.871, roll=0.0),        
+            carla.Rotation(pitch=0.0, yaw=-95.871, roll=0.0),
         ),
-    ]   
+    ]
     fixed_small = spawn_fixed_small_vehicles(world, fixed_transforms)
     actors.extend(fixed_small)
     rospy.loginfo('Spawned fixed small static vehicles=%d', len(fixed_small))
 
-    # 2) Spawn random static vehicles (parked style) within predefined parking positions
+    # Sample parked vehicles from the predefined slots.
     npcs = spawn_static_vehicles(world, num_random_vehicles)
     actors.extend(npcs)
 
     rospy.loginfo('Spawned random static vehicles=%d', len(npcs))
 
-    # Bird's-eye view 시점 설정 (주차 구역 중심 상공)
     set_bird_eye_view(world)
 
     if exit_after_spawn:
-        rospy.loginfo('exit_after_spawn=true: 노드를 종료하지만 CARLA 월드의 액터는 유지합니다.')
+        rospy.loginfo('exit_after_spawn=true: leaving spawned actors in the CARLA world.')
         return
 
     def _shutdown():
@@ -228,5 +207,3 @@ if __name__ == '__main__':
     except Exception as e:
         rospy.logerr('Fatal error: %s', str(e))
         raise
-
-

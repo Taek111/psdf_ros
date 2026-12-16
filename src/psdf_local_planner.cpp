@@ -19,23 +19,23 @@ PSDFLocalPlanner::PSDFLocalPlanner() : initialized_(false), goal_reached_(false)
 
 void PSDFLocalPlanner::initialize(std::string name, tf2_ros::Buffer* tf, costmap_2d::Costmap2DROS* costmap_ros) {
   if (initialized_) return;
-  
+
   name_ = name;
   tf_ = tf;
   costmap_ros_ = costmap_ros;
-  
+
   ros::NodeHandle private_nh("~/" + name);
-  
+
   // Load parameters
   private_nh.param("psdf_mpc_service", service_name_, service_name_);
   private_nh.param("odom_topic", odom_topic_, odom_topic_);
   private_nh.param("goal_tolerance_xy", goal_tolerance_xy_, goal_tolerance_xy_);
   private_nh.param("goal_tolerance_yaw", goal_tolerance_yaw_, goal_tolerance_yaw_);
   private_nh.param("service_timeout", service_timeout_, service_timeout_);
-  
+
   // Subscribe to odometry for current velocity
   odom_sub_ = nh_.subscribe<nav_msgs::Odometry>(odom_topic_, 10, &PSDFLocalPlanner::odomCallback, this);
-  
+
   // The numeric overload takes milliseconds; this parameter is in seconds.
   if (!ros::service::waitForService(service_name_, ros::Duration(service_timeout_))) {
     ROS_WARN_STREAM("PSDFLocalPlanner: service " << service_name_ << " not available yet.");
@@ -50,9 +50,9 @@ void PSDFLocalPlanner::initialize(std::string name, tf2_ros::Buffer* tf, costmap
                       << "; will retry.");
     }
   }
-  
+
   initialized_ = true;
-  ROS_INFO_STREAM("PSDFLocalPlanner [" << name << "] initialized with tolerances: xy=" 
+  ROS_INFO_STREAM("PSDFLocalPlanner [" << name << "] initialized with tolerances: xy="
                   << goal_tolerance_xy_ << "m, yaw=" << goal_tolerance_yaw_ << "rad");
 }
 
@@ -61,16 +61,16 @@ bool PSDFLocalPlanner::setPlan(const std::vector<geometry_msgs::PoseStamped>& or
     ROS_ERROR("PSDFLocalPlanner not initialized");
     return false;
   }
-  
+
   global_plan_ = orig_global_plan;
   last_set_plan_time_ = ros::Time::now();
   goal_reached_ = false;
-  
+
   if (global_plan_.empty()) {
     ROS_WARN("PSDFLocalPlanner: received empty global plan");
     return false;
   }
-  
+
   ROS_DEBUG_STREAM("PSDFLocalPlanner: received plan with " << global_plan_.size() << " waypoints");
   return true;
 }
@@ -103,13 +103,13 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
     }
     ROS_INFO_THROTTLE(1.0, "PSDFLocalPlanner: service %s available", service_name_.c_str());
   }
-  
+
   if (global_plan_.empty()) {
     ROS_INFO_THROTTLE(2.0, "PSDFLocalPlanner: no global plan available");
     cmd_vel = geometry_msgs::Twist();
     return false;
   }
-  
+
   // Get current robot pose
   geometry_msgs::PoseStamped current_pose;
   if (!getRobotPose(current_pose)) {
@@ -117,22 +117,22 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
     cmd_vel = geometry_msgs::Twist();
     return false;
   }
-  
+
   // Check if goal is reached
   if (isGoalReached()) {
     ROS_INFO("PSDFLocalPlanner: goal reached, stopping");
     cmd_vel = geometry_msgs::Twist();
     return true;
   }
-  
+
   // Get current velocity (from odometry if available)
   geometry_msgs::Twist current_vel = current_vel_;
-  
+
   // Prepare service request
   psdf_ros::PsdfMpc srv;
   srv.request.current_pose = current_pose;
   srv.request.current_velocity = current_vel;
-  
+
   // Build reference path from global plan, transformed to current pose frame
   nav_msgs::Path ref_path;
   ref_path.header = current_pose.header;
@@ -175,9 +175,9 @@ bool PSDFLocalPlanner::computeVelocityCommands(geometry_msgs::Twist& cmd_vel) {
 
   if (srv.response.success) {
     cmd_vel = srv.response.cmd_vel.twist;
-    
+
     // Log velocity commands for debugging
-    ROS_INFO_THROTTLE(1.0, "PSDFLocalPlanner: cmd_vel: linear.x=%.3f, angular.z=%.3f", 
+    ROS_INFO_THROTTLE(1.0, "PSDFLocalPlanner: cmd_vel: linear.x=%.3f, angular.z=%.3f",
                        cmd_vel.linear.x, cmd_vel.angular.z);
     return true;
   } else {
@@ -197,17 +197,17 @@ bool PSDFLocalPlanner::isGoalReached() {
   if (goal_reached_) {
     return true;
   }
-  
+
   if (global_plan_.empty()) {
     return false;
   }
-  
+
   // Get current robot pose
   geometry_msgs::PoseStamped current_pose;
   if (!getRobotPose(current_pose)) {
     return false;
   }
-  
+
   // Get goal pose (last pose in global plan) and transform to current frame
   geometry_msgs::PoseStamped goal_transformed;
   const geometry_msgs::PoseStamped& goal_raw = global_plan_.back();
@@ -220,28 +220,28 @@ bool PSDFLocalPlanner::isGoalReached() {
                       current_pose.header.frame_id.c_str(), ex.what());
     return false;
   }
-  
+
   // Calculate distance to goal
   double dx = current_pose.pose.position.x - goal_transformed.pose.position.x;
   double dy = current_pose.pose.position.y - goal_transformed.pose.position.y;
   double distance = sqrt(dx*dx + dy*dy);
-  
+
   // Calculate yaw difference
   double current_yaw = tf2::getYaw(current_pose.pose.orientation);
   double goal_yaw = tf2::getYaw(goal_transformed.pose.orientation);
   double yaw_diff = angles::shortest_angular_distance(current_yaw, goal_yaw);
-  
+
   // Check if within tolerance
   bool xy_reached = distance <= goal_tolerance_xy_;
   bool yaw_reached = fabs(yaw_diff) <= goal_tolerance_yaw_;
-  
+
   goal_reached_ = xy_reached && yaw_reached;
-  
+
   if (goal_reached_) {
-    ROS_INFO("PSDFLocalPlanner: Goal reached! Distance: %.3fm, Yaw error: %.3frad", 
+    ROS_INFO("PSDFLocalPlanner: Goal reached! Distance: %.3fm, Yaw error: %.3frad",
              distance, fabs(yaw_diff));
   }
-  
+
   return goal_reached_;
 }
 
@@ -249,12 +249,12 @@ bool PSDFLocalPlanner::getRobotPose(geometry_msgs::PoseStamped& pose) {
   if (!costmap_ros_) {
     return false;
   }
-  
+
   if (!costmap_ros_->getRobotPose(pose)) {
     ROS_ERROR_THROTTLE(1.0, "PSDFLocalPlanner: failed to get robot pose from costmap");
     return false;
   }
-  
+
   return true;
 }
 

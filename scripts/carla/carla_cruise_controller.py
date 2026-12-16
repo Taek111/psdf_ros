@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-carla_simple_cruise.py
-ROS1 node: precise constant speed (linear_velocity) + steering angle hold for CARLA.
-- Subscribes: /cruise_cmd (ackermann_msgs/AckermannDrive)
-- Subscribes: /carla/ego_vehicle/vehicle_status (carla_msgs/CarlaEgoVehicleStatus)  [change via params]
-- Publishes:  /carla/ego_vehicle/vehicle_control_cmd (carla_msgs/CarlaEgoVehicleControl) [change via params]
-- PI speed control with anti-windup + feedforward, sign-aware reverse handling
-- Steering angle → normalized steer conversion using max_steer_rad param
-- Optional steering rate limit (no low-pass filtering)
+"""Convert Ackermann speed and steering commands to CARLA vehicle control.
+
+Uses PI speed control with feedforward, anti-windup, and reverse handling.
+Steering angles are normalized by max_steer_rad, with slew limits on throttle,
+brake, and steering. Command and vehicle-status topics are configurable.
 """
 
 import math
@@ -17,21 +13,9 @@ from ackermann_msgs.msg import AckermannDrive
 from carla_msgs.msg import CarlaEgoVehicleControl, CarlaEgoVehicleStatus
 
 
-def quaternion_forward_axis(q):
-    """Return the body x-axis expressed in world coordinates."""
-    x = q.x
-    y = q.y
-    z = q.z
-    w = q.w
-    # Column 0 of the quaternion rotation matrix (body -> world)
-    return (
-        1.0 - 2.0 * (y * y + z * z),
-        2.0 * (x * y + z * w),
-        2.0 * (x * z - y * w),
-    )
-
 def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
+
 
 class SlewLimiter:
     def __init__(self, rate_limit_per_sec, init=0.0):
@@ -58,19 +42,19 @@ class SlewLimiter:
         self.prev_t = now
         return self.prev
 
+
 class CruiseController:
     def __init__(self):
-        # Params
         self.topic_status = rospy.get_param("~topic_status", "/carla/ego_vehicle/vehicle_status")
         self.topic_cmd  = rospy.get_param("~topic_cmd",  "/carla/ego_vehicle/vehicle_control_cmd")
         self.topic_cruise = rospy.get_param("~topic_cruise_cmd", "/cruise_cmd")
         self.rate_hz = float(rospy.get_param("~rate_hz", 30.0))
 
-        # Longitudinal control params
+        # Longitudinal control
         self.Kp = float(rospy.get_param("~Kp", 0.35))
         self.Ki = float(rospy.get_param("~Ki", 0.12))
         self.int_limit = float(rospy.get_param("~int_limit", 0.4))
-        # Feedforward throttle for steady-state vs speed (poly a0 + a1|v| + a2 v^2), rough default
+        # Feedforward throttle: a0 + a1 * |v| + a2 * v^2.
         self.ff_a0 = float(rospy.get_param("~ff_a0", 0.02))
         self.ff_a1 = float(rospy.get_param("~ff_a1", 0.012))
         self.ff_a2 = float(rospy.get_param("~ff_a2", 0.0))
@@ -81,16 +65,15 @@ class CruiseController:
         # Slew-rate limits
         self.throttle_slew = float(rospy.get_param("~throttle_slew", 5.0))   # per second
         self.brake_slew    = float(rospy.get_param("~brake_slew", 5.0))      # per second
-        self.steer_slew    = float(rospy.get_param("~steer_slew", 5.0))      # rad of normalized steer per second
+        self.steer_slew    = float(rospy.get_param("~steer_slew", 5.0))      # normalized steering units per second
 
-        # Steering conversion params
-        self.max_steer_rad = float(rospy.get_param("~max_steer_rad", 0.6))  # ~34 deg default; tune per vehicle
-        self.steer_gain    = float(rospy.get_param("~steer_gain", 1.0))     # scale if mapping off
+        # Steering conversion
+        self.max_steer_rad = float(rospy.get_param("~max_steer_rad", 0.6))  # rad
+        self.steer_gain    = float(rospy.get_param("~steer_gain", 1.0))
 
         # Reverse handling
         self.reverse_hold_threshold = float(rospy.get_param("~reverse_hold_threshold", 0.2))  # m/s
 
-        # State
         self.v_ref = 0.0
         self.delta_ref = 0.0  # [rad]
         self.v_meas = 0.0
@@ -128,7 +111,6 @@ class CruiseController:
         dt = max(1e-3, now - self.last_time)
         self.last_time = now
 
-        # Use raw references/measurements (no low-pass filtering)
         v_ref_cmd = self.v_ref
         v_f = self.v_meas
 
@@ -202,7 +184,6 @@ class CruiseController:
             steer_norm = clamp(steer_norm, -1.0, 1.0)
         steer_norm = self.steer_limiter.step(steer_norm)
 
-        # Publish control
         ctrl = CarlaEgoVehicleControl()
         ctrl.throttle = float(throttle_cmd)
         ctrl.brake = float(brake_cmd)
@@ -219,6 +200,7 @@ class CruiseController:
         while not rospy.is_shutdown():
             self.update()
             r.sleep()
+
 
 if __name__ == "__main__":
     rospy.init_node("carla_simple_cruise")

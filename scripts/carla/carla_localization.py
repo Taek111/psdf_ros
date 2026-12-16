@@ -1,29 +1,12 @@
 #!/usr/bin/env python3
-"""
-Publish map -> ego_vehicle TF using CARLA Python API.
+"""Publish map-to-vehicle TF from a CARLA actor selected by role_name.
 
-- Connects to CARLA (host/port params)
-- Finds the actor with role_name (default: ego_vehicle)
-- Converts CARLA world pose to ROS map frame
-  CARLA (x forward, y right, z up) -> ROS (x forward, y left, z up)
-  We flip Y and yaw sign: y_ros = -y_carla, yaw_ros = -yaw_carla
-- Broadcasts TF map -> base_frame (default: ego_vehicle)
+Convert CARLA's right-positive Y axis to ROS by negating Y and yaw, converting yaw
+from degrees to radians, and preserving height. Only ground-plane yaw is used.
+Connection, frame names, and update periods are private ROS parameters.
 
-Parameters (private namespace):
-- ~host: CARLA server host (default: 127.0.0.1)
-- ~port: CARLA server port (default: 2000)
-- ~timeout: CARLA client timeout seconds (default: 2.0)
-- ~role_name: CARLA actor role_name to track (default: ego_vehicle)
-- ~map_frame: Parent TF frame id (default: map)
-- ~base_frame: Child TF frame id (default: ego_vehicle)
-- ~publish_rate: TF publish frequency in Hz (default: 20.0)
-- ~world_query_period: Seconds between world/actor re-query when not found (default: 1.0)
-
-Notes:
-- This intentionally avoids publishing odom frames; it only publishes map -> base.
-- CARLA rotations are in degrees; we only use yaw for a ground vehicle.
-- If carla_ros_bridge is already publishing TF (sensor.pseudo.tf), keep this node disabled
-  or set use flag accordingly in launch to avoid TF conflicts.
+This node publishes no odometry frame. Keep it disabled when carla_ros_bridge
+already publishes the same TF through sensor.pseudo.tf.
 """
 
 from typing import Optional
@@ -44,7 +27,6 @@ except Exception as e:  # pragma: no cover
 
 class CarlaLocalization:
     def __init__(self) -> None:
-        # Parameters
         self.host: str = rospy.get_param("~host", "127.0.0.1")
         self.port: int = int(rospy.get_param("~port", 2000))
         self.timeout: float = float(rospy.get_param("~timeout", 2.0))
@@ -54,10 +36,8 @@ class CarlaLocalization:
         self.publish_rate_hz: float = float(rospy.get_param("~publish_rate", 20.0))
         self.world_query_period: float = float(rospy.get_param("~world_query_period", 1.0))
 
-        # TF broadcaster
         self.br = tf2_ros.TransformBroadcaster()
 
-        # CARLA client/world/actor
         self.client: Optional["carla.Client"] = None
         self.world: Optional["carla.World"] = None
         self.ego: Optional["carla.Actor"] = None
@@ -104,7 +84,6 @@ class CarlaLocalization:
         y_ros = float(-loc.y)
         # Use yaw only, convert degrees -> radians, flip sign to match y flip
         yaw_ros = -math.radians(float(rot.yaw))
-        # Optionally include z if needed; leave as-is
         z_ros = float(loc.z)
         return x_ros, y_ros, z_ros, yaw_ros
 

@@ -5,12 +5,11 @@ controller_patience: 15.0
 conservative_reset_dist: 3.0
 recovery_behavior_enabled: false
 
-# 글로벌 플래너를 Hybrid A*로
+# Global planner
 base_global_planner: "hybrid_a_star/HybridAstarGlobalPlanner"
 
 HybridAstarGlobalPlanner:
-  # Robot footprint file (used to derive L/W and rear axle distance)
-  robot_footprint_yaml: "/home/taekwon/catkin_ws/src/psdf_ros/config/carla/robot_footprint.yaml"
+  # carla_navigation.launch supplies robot_footprint_yaml from config_dir.
   # Frames and grids
   global_frame: map
   map_grid_resolution: 0.05

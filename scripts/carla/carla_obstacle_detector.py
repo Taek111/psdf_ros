@@ -56,9 +56,6 @@ class CarlaObstacleDetector:
             rospy.get_param("~max_speed_for_static", 0.5)
         )
         self.max_clusters: int = int(rospy.get_param("~max_clusters", 64))
-        self.max_edges_per_cluster: int = int(
-            max(4, rospy.get_param("~max_edges_per_cluster", 4))
-        )
         self.extra_length: float = float(rospy.get_param("~length_margin", 0.0))
         self.extra_width: float = float(rospy.get_param("~width_margin", 0.0))
 
@@ -73,7 +70,6 @@ class CarlaObstacleDetector:
             self.marker_topic, MarkerArray, queue_size=queue_size
         )
 
-        # Connect to CARLA
         self.client = self._connect_client()
         self.world = self._get_world()
 

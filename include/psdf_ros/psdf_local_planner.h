@@ -27,24 +27,24 @@ private:
   // Helper methods
   bool getRobotPose(geometry_msgs::PoseStamped& pose);
   void odomCallback(const nav_msgs::Odometry::ConstPtr& msg);
-  
+
   // Member variables
   bool initialized_;
   bool service_availiable_;
   bool goal_reached_;
   std::string name_;
-  
+
   ros::NodeHandle nh_;
   ros::ServiceClient mpc_client_;
   ros::Subscriber odom_sub_;
-  
+
   tf2_ros::Buffer* tf_;
   costmap_2d::Costmap2DROS* costmap_ros_;
-  
+
   std::vector<geometry_msgs::PoseStamped> global_plan_;
   geometry_msgs::Twist current_vel_;
   ros::Time last_set_plan_time_;
-  
+
   // Parameters
   std::string service_name_;
   std::string odom_topic_;

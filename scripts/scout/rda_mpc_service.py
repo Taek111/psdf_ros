@@ -54,7 +54,7 @@ class RdaMpcService(rda_core):
                            if timing_topic else None)
         self.run_id = rospy.get_param("~solver_timing_run_id", "")
         rospy.on_shutdown(self.shutdown_optimizer)
-        # Build the optimizer before advertising readiness, as PSDF does.
+        # Build the optimizer before advertising readiness.
         deadline = time.monotonic() + 90.0
         while self.robot_state is None and not rospy.is_shutdown():
             self.read_robot_state()
@@ -248,8 +248,7 @@ class RdaMpcService(rda_core):
 
 
 if __name__ == "__main__":
-    # Change only this service process's pool factory, leaving the external
-    # RDA solver and its numerical/parallel configuration untouched.
+    # Install the ROS-aware worker pool for this service process.
     sys.modules["RDA_planner.rda_solver"].Pool = ros_worker_pool
     controller = RdaMpcService()
     rospy.spin()

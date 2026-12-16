@@ -1,5 +1,5 @@
 import numpy as np
-from typing import List, Tuple, Optional
+from typing import List
 import rospy
 from std_msgs.msg import Header
 from psdf_ros.msg import EdgeClusters, EdgeCluster, EdgeSegment
@@ -10,8 +10,7 @@ from laser_line_extraction.msg import LineSegment
 # ------------------------------
 def _cap_vertices_symmetric(p1: np.ndarray, p2: np.ndarray, margin: float) -> np.ndarray:
     """
-    주어진 선분(p1→p2)에 대해 양쪽으로 동일한 두께(margin)를 가진 직사각형 캡을 생성.
-    CCW 순서의 꼭짓점 4개를 반환.
+    Return clockwise corners of a rectangle spanning both sides of the segment.
     """
     direction = p2 - p1
     length = np.linalg.norm(direction)
@@ -26,11 +25,11 @@ def _cap_vertices_symmetric(p1: np.ndarray, p2: np.ndarray, margin: float) -> np
     v3 = p2 - normal * margin
     v4 = p1 - normal * margin
 
-    return np.array([v1, v2, v3, v4])  # CCW
+    return np.array([v1, v2, v3, v4])  # CW
 
 
 def _vertices_to_edge_segments(vertices: np.ndarray) -> List[EdgeSegment]:
-    """CCW 정점들을 EdgeSegment 메시지 목록으로 변환."""
+    """Connect consecutive vertices into a closed list of segment messages."""
     segs: List[EdgeSegment] = []
     if vertices.size == 0:
         return segs
@@ -55,11 +54,8 @@ def line_segments_to_edgeclusters(
     frame_id: str
 ) -> EdgeClusters:
     """
-    LineSegment 메시지들의 start/end를 이용해 각 세그먼트에 대하여
-    두께 d_safe의 대칭 캡(직사각형)을 생성하고, 이를 EdgeClusters 메시지로 변환.
-
-    - 각 입력 LineSegment → 하나의 EdgeCluster (최대 max_clusters)
-    - 각 클러스터는 최대 max_edges_per_cluster개의 에지 사용 (캡은 4개 에지)
+    Inflate each segment by d_safe on either side to form a four-edge cluster.
+    The message is bounded by max_clusters and max_edges_per_cluster.
     """
     ec_msg = EdgeClusters()
     ec_msg.header = Header()

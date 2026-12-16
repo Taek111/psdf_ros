@@ -1,77 +1,108 @@
 <?xml version="1.0"?>
 <launch>
-  <!-- Shared navigation stack: autorun trials and manual test_rda.launch. -->
-  <arg name="planner" />
-  <arg name="run_id" />
+  <arg name="planner" default="psdf" />
+  <arg name="run_id" default="manual" />
   <arg name="config_dir" default="$(find psdf_ros)/config/scout" />
   <arg name="goal_xy_tolerance" default="0.2" />
   <arg name="goal_yaw_tolerance" default="0.1" />
-  <arg name="cmd_vel_topic" default="/experiment/controller_cmd_vel" />
+  <arg name="cmd_vel_topic" default="/cmd_vel" />
   <arg name="odom_topic" default="/odom" />
   <arg name="node_output" default="log" />
 
-  <group if="$(eval arg('planner') == 'psdf')">
-    <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="$(arg node_output)" clear_params="true">
-      <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" />
-      <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml" />
-      <param name="solver_timing_topic" value="/experiment/solver_stats" />
-      <param name="solver_timing_run_id" value="$(arg run_id)" type="str" />
-      <param name="solve_times_csv" value="" type="str" />
+  <arg name="use_rviz" default="true" />
+  <arg name="publish_odom_tf" default="true" />
+  <arg name="autorun" default="false" />
+  <arg name="trials" default="0" />
+  <arg name="output_dir" default="$(find psdf_ros)/experiments" />
+  <arg name="controller_only" default="false" />
+
+  <!-- The simulator publishes world-aligned odometry. Keep these nodes alive
+       while the optional trial runner restarts the controller between goals. -->
+  <group unless="$(arg controller_only)">
+    <node if="$(arg publish_odom_tf)" name="odom_to_tf" pkg="psdf_ros" type="odom_to_tf.py">
+      <remap from="odom" to="$(arg odom_topic)" />
+    </node>
+    <node name="map_to_odom" pkg="tf2_ros" type="static_transform_publisher"
+          args="0 0 0 0 0 0 1 map odom" />
+    <node name="map_server" pkg="map_server" type="map_server"
+          args="$(find psdf_ros)/assets/maps/corridor_world.yaml" />
+    <node if="$(arg use_rviz)" name="rviz" pkg="rviz" type="rviz"
+          args="-d $(find psdf_ros)/rviz/psdf_navigation.rviz" />
+
+    <node if="$(arg autorun)" name="experiment_runner" pkg="psdf_ros"
+          type="experiment_runner.py" output="screen" clear_params="true">
+      <param name="experiment_config" value="$(arg config_dir)/experiment_tasks.yaml" />
+      <param name="trials" value="$(arg trials)" type="int" />
+      <param name="odom_topic" value="$(arg odom_topic)" />
+      <param name="use_amcl" value="false" />
+      <param name="output_dir" value="$(arg output_dir)" />
     </node>
   </group>
 
-  <group if="$(eval arg('planner') == 'rda')">
-    <node name="rda_mpc_service" pkg="psdf_ros" type="rda_mpc_service.py" output="$(arg node_output)" clear_params="true">
-      <rosparam file="$(arg config_dir)/rda_planner_scout.yaml" />
-      <param name="robot_info/length" value="0.62" />
-      <param name="robot_info/width" value="0.68" />
-      <param name="goal_xy_tolerance" value="$(arg goal_xy_tolerance)" />
-      <param name="solver_timing_topic" value="/experiment/solver_stats" />
-      <param name="solver_timing_run_id" value="$(arg run_id)" type="str" />
-      <remap from="/rda_obstacles" to="/experiment/rda_obstacles" />
-      <remap from="/rda_goal" to="/experiment/unused_goal" />
-      <remap from="/rda_sub_path" to="/experiment/unused_path" />
-      <remap from="/rda_cmd_vel" to="/experiment/unused_rda_cmd_vel" />
+  <group unless="$(arg autorun)">
+    <group if="$(eval arg('planner') == 'psdf')">
+      <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="$(arg node_output)" clear_params="true">
+        <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" />
+        <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml" />
+        <param name="solver_timing_topic" value="/experiment/solver_stats" />
+        <param name="solver_timing_run_id" value="$(arg run_id)" type="str" />
+        <param name="solve_times_csv" value="" type="str" />
+      </node>
+    </group>
+
+    <group if="$(eval arg('planner') == 'rda')">
+      <node name="rda_mpc_service" pkg="psdf_ros" type="rda_mpc_service.py" output="$(arg node_output)" clear_params="true">
+        <rosparam file="$(arg config_dir)/rda_planner_scout.yaml" />
+        <param name="robot_info/length" value="0.62" />
+        <param name="robot_info/width" value="0.68" />
+        <param name="goal_xy_tolerance" value="$(arg goal_xy_tolerance)" />
+        <param name="solver_timing_topic" value="/experiment/solver_stats" />
+        <param name="solver_timing_run_id" value="$(arg run_id)" type="str" />
+        <remap from="/rda_obstacles" to="/experiment/rda_obstacles" />
+        <remap from="/rda_goal" to="/experiment/unused_goal" />
+        <remap from="/rda_sub_path" to="/experiment/unused_path" />
+        <remap from="/rda_cmd_vel" to="/experiment/unused_rda_cmd_vel" />
+      </node>
+    </group>
+
+    <group if="$(eval arg('planner') in ['teb', 'rda'])">
+      <node name="experiment_obstacles" pkg="psdf_ros" type="line_segments_to_obstacles.py" output="$(arg node_output)" clear_params="true">
+        <param name="obstacle_topic" value="$(eval '/move_base/TebLocalPlannerROS/obstacles' if arg('planner') == 'teb' else '/experiment/rda_obstacles')" />
+        <param name="global_frame" value="odom" />
+        <param name="max_clusters" value="20" />
+        <param name="max_edges_per_cluster" value="4" />
+        <param name="d_safe" value="0.001" />
+      </node>
+    </group>
+
+    <node name="move_base" pkg="move_base" type="move_base" output="$(arg node_output)" clear_params="true">
+      <param name="base_local_planner" value="$(eval 'teb_local_planner/TebLocalPlannerROS' if arg('planner') == 'teb' else 'psdf_ros/PSDFLocalPlanner')" />
+      <param name="base_global_planner" value="navfn/NavfnROS" />
+      <rosparam file="$(arg config_dir)/move_base_params.yaml" />
+      <rosparam file="$(arg config_dir)/costmap_common_params.yaml" ns="global_costmap" />
+      <rosparam file="$(arg config_dir)/costmap_common_params.yaml" ns="local_costmap" />
+      <rosparam file="$(arg config_dir)/local_costmap_params.yaml" />
+      <rosparam file="$(arg config_dir)/global_costmap_params.yaml" />
+      <rosparam file="$(arg config_dir)/robot_footprint.yaml" ns="global_costmap" />
+      <rosparam file="$(arg config_dir)/robot_footprint.yaml" ns="local_costmap" />
+      <param name="global_costmap/inflation_layer/inflation_radius" value="0.38" />
+      <param name="global_costmap/inflation_layer/cost_scaling_factor" value="3.0" />
+
+      <param name="PSDFLocalPlanner/psdf_mpc_service" value="$(eval '/rda_mpc' if arg('planner') == 'rda' else '/psdf_mpc')" />
+      <param name="PSDFLocalPlanner/goal_tolerance_xy" value="$(arg goal_xy_tolerance)" />
+      <param name="PSDFLocalPlanner/goal_tolerance_yaw" value="$(arg goal_yaw_tolerance)" />
+      <param name="PSDFLocalPlanner/odom_topic" value="$(arg odom_topic)" />
+
+      <rosparam if="$(eval arg('planner') == 'teb')" file="$(arg config_dir)/teb_local_planner.yaml" />
+      <param name="TebLocalPlannerROS/xy_goal_tolerance" value="$(arg goal_xy_tolerance)" />
+      <param name="TebLocalPlannerROS/yaw_goal_tolerance" value="$(arg goal_yaw_tolerance)" />
+      <param name="TebLocalPlannerROS/odom_topic" value="$(arg odom_topic)" />
+      <param name="TebLocalPlannerROS/solver_timing_topic" value="/experiment/solver_stats" />
+      <param name="TebLocalPlannerROS/solver_timing_run_id" value="$(arg run_id)" type="str" />
+      <param name="TebLocalPlannerROS/footprint_model/type" value="polygon" />
+      <rosparam param="TebLocalPlannerROS/footprint_model/vertices">[[-0.31, -0.34], [0.31, -0.34], [0.31, 0.34], [-0.31, 0.34]]</rosparam>
+      <!-- Autorun uses its command gate; a manual launch selects /cmd_vel. -->
+      <remap from="cmd_vel" to="$(arg cmd_vel_topic)" />
     </node>
   </group>
-
-  <group if="$(eval arg('planner') in ['teb', 'rda'])">
-    <node name="experiment_obstacles" pkg="psdf_ros" type="line_segments_to_obstacles.py" output="$(arg node_output)" clear_params="true">
-      <param name="obstacle_topic" value="$(eval '/move_base/TebLocalPlannerROS/obstacles' if arg('planner') == 'teb' else '/experiment/rda_obstacles')" />
-      <param name="global_frame" value="odom" />
-      <param name="max_clusters" value="20" />
-      <param name="max_edges_per_cluster" value="4" />
-      <param name="d_safe" value="0.001" />
-    </node>
-  </group>
-
-  <node name="move_base" pkg="move_base" type="move_base" output="$(arg node_output)" clear_params="true">
-    <param name="base_local_planner" value="$(eval 'teb_local_planner/TebLocalPlannerROS' if arg('planner') == 'teb' else 'psdf_local_planner/PSDFLocalPlanner')" />
-    <param name="base_global_planner" value="navfn/NavfnROS" />
-    <rosparam file="$(arg config_dir)/move_base_params.yaml" />
-    <rosparam file="$(arg config_dir)/costmap_common_params.yaml" ns="global_costmap" />
-    <rosparam file="$(arg config_dir)/costmap_common_params.yaml" ns="local_costmap" />
-    <rosparam file="$(arg config_dir)/local_costmap_params.yaml" />
-    <rosparam file="$(arg config_dir)/global_costmap_params.yaml" />
-    <rosparam file="$(arg config_dir)/robot_footprint.yaml" ns="global_costmap" />
-    <rosparam file="$(arg config_dir)/robot_footprint.yaml" ns="local_costmap" />
-    <param name="global_costmap/inflation_layer/inflation_radius" value="0.38" />
-    <param name="global_costmap/inflation_layer/cost_scaling_factor" value="3.0" />
-
-    <param name="PSDFLocalPlanner/psdf_mpc_service" value="$(eval '/rda_mpc' if arg('planner') == 'rda' else '/psdf_mpc')" />
-    <param name="PSDFLocalPlanner/goal_tolerance_xy" value="$(arg goal_xy_tolerance)" />
-    <param name="PSDFLocalPlanner/goal_tolerance_yaw" value="$(arg goal_yaw_tolerance)" />
-    <param name="PSDFLocalPlanner/odom_topic" value="$(arg odom_topic)" />
-
-    <rosparam if="$(eval arg('planner') == 'teb')" file="$(arg config_dir)/teb_local_planner.yaml" />
-    <param name="TebLocalPlannerROS/xy_goal_tolerance" value="$(arg goal_xy_tolerance)" />
-    <param name="TebLocalPlannerROS/yaw_goal_tolerance" value="$(arg goal_yaw_tolerance)" />
-    <param name="TebLocalPlannerROS/odom_topic" value="$(arg odom_topic)" />
-    <param name="TebLocalPlannerROS/solver_timing_topic" value="/experiment/solver_stats" />
-    <param name="TebLocalPlannerROS/solver_timing_run_id" value="$(arg run_id)" type="str" />
-    <param name="TebLocalPlannerROS/footprint_model/type" value="polygon" />
-    <rosparam param="TebLocalPlannerROS/footprint_model/vertices">[[-0.31, -0.34], [0.31, -0.34], [0.31, 0.34], [-0.31, 0.34]]</rosparam>
-    <!-- Autorun uses its command gate; a manual launch selects /cmd_vel. -->
-    <remap from="cmd_vel" to="$(arg cmd_vel_topic)" />
-  </node>
 </launch>

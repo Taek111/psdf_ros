@@ -16,7 +16,7 @@ kernelSize: 1
 # Linear step size for scan matching
 lstep: 0.05
 
-# Angular step size for scan matching  
+# Angular step size for scan matching
 astep: 0.05
 
 # Number of iterations for scan matching
@@ -37,7 +37,7 @@ minimumScore: 30
 # Odometry error parameters (adjusted for Scout Mini dimensions)
 # Translation noise coefficient (m/m)
 srr: 0.01
-# Translation noise coefficient (m/rad)  
+# Translation noise coefficient (m/rad)
 srt: 0.02
 # Rotation noise coefficient (rad/m)
 str: 0.01

@@ -1,4 +1,3 @@
-import random
 import carla
 
 town04_bound = {
@@ -7,25 +6,6 @@ town04_bound = {
     "y_min": -241.0,
     "y_max": -178.0,
 }
-
-slot_id = [
-    '2-1',   # 0
-    '2-3',
-    '2-5',
-    '2-7',
-    '2-9',
-    '2-11',
-    '2-13',
-    '2-15',
-    '3-1',
-    '3-3',
-    '3-5',
-    '3-7',
-    '3-9',
-    '3-11',
-    '3-13',
-    '3-15',  # 15
-]
 
 parking_vehicle_locations_Town04 = [
     # row 1
@@ -100,58 +80,3 @@ parking_vehicle_locations_Town04 = [
     carla.Location(x=272.5, y=-191.53, z=0.3),  # 4-15
     carla.Location(x=272.5, y=-188.20, z=0.3),  # 4-16
 ]
-
-
-class EgoPosTown04:
-    def __init__(self):
-        self.x = 285.600006   # 2-1 slot.x
-        self.y = -243.729996  # 2-1 slot.y - 8.0
-        self.z = 0.32682
-        self.yaw = 90.0
-
-        self.yaw_to_r = 90.0
-        self.yaw_to_l = -90.0
-
-        self.goal_y = None
-        self.y_max = None
-        self.y_min = None
-        self.y_step = None
-
-    def get_cur_ego_transform(self):
-        return carla.Transform(carla.Location(x=self.x, y=self.y, z=self.z),
-                               carla.Rotation(pitch=0.0, yaw=self.yaw, roll=0.0))
-
-    def get_init_ego_transform(self):
-        return self.get_cur_ego_transform()
-
-    def update_y_scope(self, goal_y):
-        self.goal_y = goal_y
-        self.y_max = self.goal_y + 8
-        self.y_min = self.goal_y - 8
-
-    def update_data_gen_goal_y(self, goal_y):
-        self.update_y_scope(goal_y)
-
-    def update_eva_goal_y(self, goal_y, every_parking_num, parking_idx):
-        self.update_y_scope(goal_y)
-
-        self.y = self.y_min
-        self.yaw = self.yaw_to_r if parking_idx < (every_parking_num / 2) else self.yaw_to_l
-
-        if every_parking_num > 1:
-            self.y_step = (self.y_max - self.y_min) / (every_parking_num - 1)
-            self.y = self.y_min
-        else:
-            self.y_step = 0.0
-            self.y = self.goal_y
-
-    def get_data_gen_ego_transform(self):
-        self.y = random.uniform(self.y_min, self.y_max)
-        self.yaw = self.yaw_to_r if self.y < self.goal_y else self.yaw_to_l
-        return self.get_cur_ego_transform()
-
-    def get_eva_ego_transform(self, every_parking_num, parking_idx):
-        self.yaw = self.yaw_to_r if parking_idx < (every_parking_num / 2) else self.yaw_to_l
-        ego_transform = self.get_cur_ego_transform()
-        self.y += self.y_step
-        return ego_transform

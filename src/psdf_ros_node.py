@@ -10,13 +10,12 @@ import time
 import csv
 import math
 import os
-from typing import List, Optional
+from typing import List
 
 import numpy as np
 import tf2_ros
 import torch
 
-# ROS imports
 from psdf_ros.msg import EdgeClusters
 from laser_line_extraction.msg import LineSegmentList, LineSegment
 from geometry_msgs.msg import PoseStamped, Twist, TwistStamped, Point
@@ -26,7 +25,6 @@ from tf.transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker
 from diagnostic_msgs.msg import DiagnosticArray
 
-# Import separated modules
 from psdf_ros.core.psdf_optimizer import PSDFOptimizer, PSDFOptimizerConfig
 from psdf_ros.core.utils import DifferentialDriveSystem, AckermannSystem, State
 from psdf_ros.core.obstacle_detector import line_segments_to_edgeclusters
@@ -42,7 +40,7 @@ class PSDFRosNode:
         self.load_params()
         self.create_system()
         self.setup_optimizer()
-        
+
         # Goal-aware slowdown factors (updated per service call)
         self.dynamic_v_scale = 1.0
         self.dynamic_omega_scale = 1.0
@@ -54,7 +52,7 @@ class PSDFRosNode:
         # Reference tracking state
         self.last_path_fingerprint_ = None
         self.last_ref_index_ = 0
-        
+
         # Performance tracking
         self.solve_times = []
         self.failure_count = 0
@@ -65,7 +63,7 @@ class PSDFRosNode:
         self.last_v = 0.0
         self.last_v_sign = 0  # -1, 0, +1
         self.last_sign_change_time = rospy.Time(0)
-        
+
         # TF buffer/listener for frame transforms
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer)
@@ -90,14 +88,14 @@ class PSDFRosNode:
         self.solve_times_csv_path = rospy.get_param('~solve_times_csv', os.path.join(os.path.expanduser('~/.ros'), 'psdf_solve_times.csv'))
         # Register shutdown hook to persist CSV and print average
         rospy.on_shutdown(self._on_shutdown_save_times)
-        
+
         rospy.loginfo_throttle(1.0, f"PSDFRosNode ready – horizon={self.params.horizon}, dt={self.params.dt}")
         rospy.loginfo_throttle(1.0, f"Listening for line segments on: {self.params.line_segment_topic} (target frame={self.params.global_frame})")
 
     def load_params(self):
         """Load parameters from parameter server."""
         self.params = PsdfRosParams.from_ros()
-    
+
     def setup_optimizer(self):
         """Initialize the MPC optimizer."""
         # Load optimizer configuration
@@ -106,12 +104,16 @@ class PSDFRosNode:
             cfg = PSDFOptimizerConfig.from_yaml(cfg_file)
         else:
             cfg = PSDFOptimizerConfig()  # default values
-        # Override some fields from ROS params for quick tuning
+        # ROS parameters override the optimizer configuration file.
         vehicle_model = self.params.vehicle_model
         state_dim = 3
         control_dim = 2
         cfg.horizon = self.params.horizon
         cfg.tf = cfg.horizon * self.params.dt
+        cfg.trust_region_stages = rospy.get_param("~trust_region_stages", cfg.trust_region_stages)
+        cfg.debug = self.params.debug
+        cfg.device = rospy.get_param("~device", cfg.device)
+        cfg.psdf_backend = rospy.get_param("~psdf_backend", cfg.psdf_backend)
 
         Q_vals = list(self.params.Q)
         if len(Q_vals) < state_dim:
@@ -144,14 +146,12 @@ class PSDFRosNode:
         self.state_dim = state_dim
         self.control_dim = control_dim
 
-        # Set up the optimizer with the system we just created
-        # Create a dummy reference trajectory and initial obstacles for setup
+        # Bootstrap acados before receiving the first path and obstacle messages.
         initial_ref = np.zeros((cfg.horizon, state_dim))
-        initial_obstacles = []  # Empty list for now
-        print(f"in cfg file.. max_edges_per_cluster: {cfg.max_edges_per_cluster}, max_clusters: {cfg.max_clusters}, wheel_base: {cfg.wheelbase}")
+        initial_obstacles = []
         self.optimizer.setup(cfg, self.system, initial_ref, initial_obstacles)
         rospy.loginfo_throttle(1.0, "MPC optimizer (Acados) initialized")
-    
+
     def create_system(self, x_init=None, u_init=None):
         """Create robot system from parameters."""
         vehicle_model = self.params.vehicle_model
@@ -168,16 +168,13 @@ class PSDFRosNode:
             if u_init is None:
                 u_init = np.array([0.0, 0.0])
             self.system = DifferentialDriveSystem(x_init, u_init, self.params.footprint)
-        
+
     def line_segment_cb(self, msg: LineSegmentList):
         """Callback for LineSegmentList input.
         - Transforms incoming segments from source frame (e.g., base_link) to target frame (global_frame, e.g., odom).
         - Builds EdgeClusters in target frame and updates the optimizer and markers.
         """
         try:
-            num_segs = len(msg.line_segments)
-            # rospy.loginfo(f"[PSDFRosNode] line_segment_cb: received {num_segs} segments")
-
             # Determine frames
             source_frame = getattr(msg.header, 'frame_id', '') or self.params.robot_base
             target_frame = self.params.global_frame
@@ -232,8 +229,7 @@ class PSDFRosNode:
 
             # Update optimizer
             clusters_A, clusters_B = self.convert_ros_to_tensors(ec_msg)
-            # rospy.loginfo(f"[PSDFRosNode] update edge clusters: K={len(clusters_A)}, first_edges={clusters_A[0].shape[0] if clusters_A else 0}")
-            self.optimizer.psdf_wrapper.update_edge_clusters(clusters_A, clusters_B)
+            self.optimizer.update_edge_clusters(clusters_A, clusters_B)
             self.edge_clusters = ec_msg
             self.last_obstacle_update = rospy.Time.now()
 
@@ -249,7 +245,7 @@ class PSDFRosNode:
         """
         try:
             clusters_A, clusters_B = self.convert_ros_to_tensors(msg)
-            self.optimizer.psdf_wrapper.update_edge_clusters(clusters_A, clusters_B)
+            self.optimizer.update_edge_clusters(clusters_A, clusters_B)
             self.edge_clusters = msg
             self.last_obstacle_update = rospy.Time.now()
         except Exception as e:
@@ -258,34 +254,34 @@ class PSDFRosNode:
     def convert_ros_to_tensors(self, msg: EdgeClusters):
         """Convert ROS EdgeClusters message to PyTorch tensors."""
         clusters_A, clusters_B = [], []
-        
+
         max_clusters = min(len(msg.clusters), self.params.max_clusters)
         for i in range(max_clusters):
             cluster = msg.clusters[i]
             max_segments = min(len(cluster.segments), self.params.max_edges_per_cluster)
             segments = cluster.segments[:max_segments]
-            
+
             if segments:
                 A_points = [[seg.x1, seg.y1] for seg in segments]
                 B_points = [[seg.x2, seg.y2] for seg in segments]
                 clusters_A.append(torch.tensor(A_points, dtype=torch.float32))
                 clusters_B.append(torch.tensor(B_points, dtype=torch.float32))
-        
+
         return clusters_A, clusters_B
 
     def convert_ros_to_markers(self, msg: EdgeClusters, marker_type: str = "LINE_LIST"):
         """Convert ROS EdgeClusters message to visualization markers.
-        
+
         Args:
             msg: EdgeClusters message
             marker_type: Either "LINE_LIST" or "LINE_STRIP"
-        
+
         Returns:
             Marker: Visualization marker with edge clusters
         """
         marker = Marker()
         marker.header.stamp = rospy.Time.now()
-        marker.header.frame_id = self.params.global_frame 
+        marker.header.frame_id = self.params.global_frame
         marker.ns = "edge_clusters"
         marker.id = 0
         marker.type = Marker.LINE_LIST if marker_type == "LINE_LIST" else Marker.LINE_STRIP
@@ -293,10 +289,10 @@ class PSDFRosNode:
         marker.pose.orientation.w = 1.0
         marker.scale.x = 0.1  # Line width
         marker.color.a = 1.0   # Alpha
-        marker.color.r = 0.0   
+        marker.color.r = 0.0
         marker.color.g = 1.0    # Green
         marker.color.b = 0.0
-        
+
         # Add points from all clusters
         for cluster in msg.clusters:
             for seg in cluster.segments:
@@ -306,7 +302,7 @@ class PSDFRosNode:
                 point1.y = seg.y1
                 point1.z = 0.0
                 marker.points.append(point1)
-                
+
                 point2 = Point()
                 point2.x = seg.x2
                 point2.y = seg.y2
@@ -386,7 +382,7 @@ class PSDFRosNode:
     def handle_service(self, req):
         """Handle PSDF-MPC service request."""
         start_time = time.time()
-        
+
         try:
             # Goal-aware slowdown scaling
             v_scale = 1.0
@@ -417,7 +413,7 @@ class PSDFRosNode:
             # Extract current state and build reference trajectory
             state = self.extract_state(req.current_pose, req.current_velocity)
             ref_trajectory = self.build_reference_trajectory(req.reference_path, state)
-            
+
             # Solve optimization problem
             solve_started = time.perf_counter()
             solve_success = False
@@ -428,7 +424,7 @@ class PSDFRosNode:
                 duration = time.perf_counter() - solve_started
                 publish_solver_timing(self.timing_pub, 'psdf', self.timing_run_id,
                                      duration, solve_success, 'PSDFOptimizer.solve')
-            
+
 
             vehicle_model = self.params.vehicle_model
             if vehicle_model == 'ackermann':
@@ -447,19 +443,23 @@ class PSDFRosNode:
                 # Clear auxiliary angular fields for clarity
                 resp.cmd_vel.twist.angular.y = 0.0
                 resp.cmd_vel.twist.angular.x = 0.0
-                rospy.loginfo_throttle(1.0, f"[PSDF_SERVICE] Ackermann response: v={v:.3f}, delta={steering:.3f}, omega={omega:.3f}, success={success}")
+                if self.params.debug:
+                    rospy.loginfo_throttle(1.0, "Ackermann command: v=%.3f, delta=%.3f, omega=%.3f, success=%s",
+                                           v, steering, omega, success)
             else:
                 v = float(u_opt[0]) if u_opt else 0.0
                 # Apply velocity sign hysteresis for differential model as well
                 v = self.apply_velocity_hysteresis(v)
                 omega = float(u_opt[1]) if len(u_opt) > 1 else 0.0
                 resp = self.create_response(v, omega, success)
-                rospy.loginfo_throttle(1.0, f"[PSDF_SERVICE] Created response: v={v}, omega={omega}, success={success}")
+                if self.params.debug:
+                    rospy.loginfo_throttle(1.0, "Differential command: v=%.3f, omega=%.3f, success=%s",
+                                           v, omega, success)
 
             # Publish solved state trajectory as Path
             if success and x_traj is not None:
                 self.publish_solution_path(x_traj)
-            
+
             # Log performance
             solve_time = time.time() - start_time
             if success:
@@ -475,10 +475,11 @@ class PSDFRosNode:
                     rospy.logwarn(f"[PSDFRosNode] Failed to save solve_times CSV: {ex}")
             else:
                 rospy.logwarn(f"[PSDF_SERVICE] Solve failed in {solve_time:.3f}s")
-            
-            rospy.loginfo_throttle(1.0, f"PSDF-MPC solved in {solve_time:.3f}s: v={v:.3f}, ω={omega:.3f}")
+
+            if self.params.debug:
+                rospy.loginfo_throttle(1.0, "PSDF service time: %.3fs", solve_time)
             return resp
-            
+
         except Exception as e:
             solve_time = time.time() - start_time
             self.failure_count += 1
@@ -514,15 +515,15 @@ class PSDFRosNode:
             self.sol_path_pub.publish(path_msg)
         except Exception as ex:
             rospy.logwarn(f"[PSDFRosNode] Failed to publish solution path: {ex}")
-                
+
     def extract_state(self, pose_stamped: PoseStamped, twist: Twist = None) -> State:
         """Extract [x, y, theta] state from PoseStamped and optional Twist.
-        
+
         Args:
             pose_stamped: PoseStamped object containing position and orientation
             twist: Optional Twist object containing linear and angular velocities
                   If not provided, velocities will be set to [0.0, 0.0]
-        
+
         Returns:
             State: State object with position/orientation and velocity components
         """
@@ -556,9 +557,9 @@ class PSDFRosNode:
             return State(np.array([pos.x, pos.y, yaw]), np.array([0.0, 0.0]))
         else:
             return State(np.array([pos.x, pos.y, yaw]), np.array([twist.linear.x, twist.angular.z]))
-        
+
     def make_path_fingerprint(self, path: Path):
-        """Create a lightweight fingerprint so we notice new incoming paths."""
+        """Identify path changes from endpoint positions and pose count."""
         try:
             if path is None or not getattr(path, 'poses', None):
                 return None
@@ -650,7 +651,8 @@ class PSDFRosNode:
         ds_nom = vmax * v_scale * dt
         ds = ref_ds_param if ref_ds_param > 0.0 else ds_nom
         ds = max(ds, 0.05)
-        rospy.loginfo_throttle(1.0, f"Target spacing: {ds:.2f}m")
+        if self.params.debug:
+            rospy.loginfo_throttle(1.0, "Reference spacing: %.2fm", ds)
         # Target arc-lengths for each horizon step
         s_targets = (np.arange(N)+1) * ds
 
@@ -689,22 +691,21 @@ class PSDFRosNode:
                     thi = np.arctan2(ys[i+1] - ys[i], xs[i+1] - xs[i])
             ref.append(np.array([xi, yi, thi], dtype=float))
 
-        # 1) Unwrap theta sequence to remove +/-pi discontinuities
+        # Unwrap headings to remove discontinuities at +/-pi.
         try:
             if ref:
                 ths = np.array([p[2] for p in ref], dtype=float)
                 ths_unwrapped = np.unwrap(ths)
-                # 2) Normalize branch so the first angle is closest to current yaw
+                # Align the first heading with the current yaw's angular branch.
                 theta_curr = float(current_state._x[2])
                 two_pi = 2.0 * np.pi
                 k = int(np.round((theta_curr - ths_unwrapped[0]) / two_pi))
                 ths_aligned = ths_unwrapped + k * two_pi
-                # --- add: π-정렬 (앞/뒤 모호성 해소) ---
                 def angdiff(a, b):
                     e = a - b
                     return np.arctan2(np.sin(e), np.cos(e))
                 if not has_path_yaw:
-                    # θ 또는 θ+π 중 현재 자세에 더 가까운 가지 선택
+                    # Geometric headings may point forward or backward; choose the closer one.
                     if abs(angdiff(theta_curr, ths_aligned[0] + np.pi)) < abs(angdiff(theta_curr, ths_aligned[0])):
                         ths_aligned = ths_aligned + np.pi
                 for idx in range(len(ref)):
@@ -715,7 +716,7 @@ class PSDFRosNode:
         # Safety: pad in case of numerical issues
         while len(ref) < N:
             ref.append(ref[-1] if ref else current_state._x)
-            
+
         # Publish the truncated horizon path for RViz debugging
         try:
             dbg_path = Path()
@@ -743,7 +744,7 @@ class PSDFRosNode:
             rospy.logwarn(f"[PSDFRosNode] Failed to publish debug ref path: {ex}")
 
         return np.array(ref)
-        
+
     def create_response(self, v: float, angular_z: float, success: bool) -> PsdfMpcResponse:
         """Create service response with velocity command.
         - Differential model: angular_z is yaw rate (omega).

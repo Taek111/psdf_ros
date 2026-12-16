@@ -18,7 +18,6 @@ import rospkg
 import rospy
 import yaml
 from actionlib_msgs.msg import GoalStatus
-from costmap_converter.msg import ObstacleArrayMsg
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from laser_line_extraction.msg import LineSegmentList
@@ -109,6 +108,10 @@ class ExperimentRunner:
                                            self.timing_callback, queue_size=1000)
         for planner, topic in (("teb", "/move_base/TebLocalPlannerROS/obstacles"),
                                ("rda", "/experiment/rda_obstacles")):
+            if planner not in self.config["planners"]:
+                continue
+            # PSDF consumes laser line segments directly.
+            from costmap_converter.msg import ObstacleArrayMsg
             rospy.Subscriber(topic, ObstacleArrayMsg, self.obstacle_callback,
                              callback_args=planner, queue_size=1)
         # ROS timers stop with /clock; command expiry must also work when paused.
@@ -287,7 +290,10 @@ class ExperimentRunner:
             time.sleep(0.05)
 
     def start_navigation(self, planner, run_id):
-        args = ["planner:=" + planner, "run_id:=" + run_id,
+        # The parent launch owns localization and RViz. Only the runner may
+        # forward trial commands to the simulator while the command gate is open.
+        args = ["controller_only:=true", "cmd_vel_topic:=/experiment/controller_cmd_vel",
+                "planner:=" + planner, "run_id:=" + run_id,
                 "config_dir:=" + self.config_dir,
                 "odom_topic:=" + self.odom_topic,
                 "goal_xy_tolerance:=" + str(self.limits["goal_xy_tolerance"]),
@@ -458,7 +464,7 @@ class ExperimentRunner:
             self.resetter.reset(initial_pose)
             row["reset_ok"] = True
             self.start_navigation(planner, run_id)
-            # The reference runner waits after reset/readiness before dispatch.
+            # Wait after reset and controller readiness before dispatching the goal.
             ready_at = time.monotonic() + self.limits.get("goal_send_delay_sec", 1.0)
             self.wait_until(lambda: time.monotonic() >= ready_at,
                             self.limits["startup_timeout_sec"], "goal dispatch delay")

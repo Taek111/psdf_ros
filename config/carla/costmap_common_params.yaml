@@ -4,7 +4,7 @@ global_frame: map
 robot_base_frame: ego_vehicle_base
 # Obstacle layer
 footprint: [[-1.5, -1.0815], [3.8985, -1.0815], [3.8985, 1.0815], [-1.5, 1.0815]]
-footprint_padding: 0.2 
+footprint_padding: 0.2
 # Map type and resolution
 map_type: costmap
 transform_tolerance: 0.2

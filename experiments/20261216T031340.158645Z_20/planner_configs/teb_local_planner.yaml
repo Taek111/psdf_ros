@@ -1,0 +1,48 @@
+TebLocalPlannerROS:
+
+  odom_topic: /odom
+  map_frame: map
+
+  # Differential drive limits
+  max_vel_x: 0.6
+  max_vel_x_backwards: 0.5
+  max_vel_theta: 1.6
+  acc_lim_x: 1.5
+  acc_lim_theta: 3.0
+
+  # Trajectory time resolution
+  dt_ref: 0.1
+  dt_hysteresis: 0.05
+  global_plan_overwrite_orientation: false
+  max_global_plan_lookahead_dist: 1.5
+
+  # Goal tolerances
+  xy_goal_tolerance: 0.15
+  yaw_goal_tolerance: 0.10
+  free_goal_vel: false
+
+  # External polygon obstacles and clearance penalties
+  include_costmap_obstacles: false
+  min_obstacle_dist: 0.1
+  inflation_dist: 0.2       # Keep above min_obstacle_dist.
+  obstacle_cost_exponent: 20.0
+  obstacle_poses_affected: 20
+  costmap_obstacles_behind_robot_dist: 0.01
+
+  # Optimization weights
+  weight_kinematics_nh: 1200
+  weight_obstacle: 5.0
+  weight_optimaltime: 5.0
+  weight_viapoint: 10.0
+
+  # Follow the global path through narrow corridors.
+  via_points_ordered: true
+  global_plan_viapoint_sep: 0.2
+
+  # Polygon for TEB collision checks
+  footprint_model:
+    type: "polygon"               # point, circle, line, two_circles, polygon
+    vertices: [[0.30, 0.29], [0.30, -0.29], [-0.30, -0.29], [-0.30, 0.29]]
+
+  # Permit reverse initialization in tight spaces.
+  allow_init_with_backwards_motion: true

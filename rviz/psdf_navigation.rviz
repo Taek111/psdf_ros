@@ -13,7 +13,7 @@ Panels:
         - /Path4
         - /Path5
       Splitter Ratio: 0.27037516236305237
-    Tree Height: 666
+    Tree Height: 672
   - Class: rviz/Selection
     Name: Selection
   - Class: rviz/Tool Properties
@@ -276,13 +276,13 @@ Visualization Manager:
       Queue Size: 100
       Value: false
     - Class: rviz/Marker
-      Enabled: false
+      Enabled: true
       Marker Topic: /edge_clusters_marker
       Name: Marker
       Namespaces:
-        {}
+        edge_clusters: true
       Queue Size: 100
-      Value: false
+      Value: true
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
@@ -464,7 +464,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz/Orbit
-      Distance: 33.1294059753418
+      Distance: 10.163496971130371
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -480,25 +480,25 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.5547963380813599
+      Pitch: 1.4747964143753052
       Target Frame: <Fixed Frame>
-      Yaw: 3.1354315280914307
+      Yaw: 4.570432186126709
     Saved: ~
 Window Geometry:
   Displays:
-    collapsed: true
+    collapsed: false
   Height: 1016
-  Hide Left Dock: true
+  Hide Left Dock: false
   Hide Right Dock: false
-  QMainWindow State: 000000ff00000000fd0000000100000000000004180000039efc0200000005fb000000100044006900730070006c006100790073000000003d00000325000000c900fffffffb0000001200530065006c0065006300740069006f006e00000002e5000000820000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730000000302000000720000005c00fffffffb0000000a0056006900650077007300000002de000000a6000000a400fffffffb0000000800540069006d00650000000368000000730000003900ffffff000007380000039e00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd000000010000000000000418000003a2fc0200000005fb000000100044006900730070006c006100790073010000003b00000329000000c700fffffffb0000001200530065006c0065006300740069006f006e00000002e5000000820000005c00fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730000000302000000720000005c00fffffffb0000000a0056006900650077007300000002de000000a6000000a000fffffffb0000000800540069006d0065010000036a000000730000003700ffffff0000031a000003a200000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Selection:
     collapsed: false
   Time:
-    collapsed: true
+    collapsed: false
   Tool Properties:
     collapsed: false
   Views:
     collapsed: false
   Width: 1848
   X: 72
-  Y: 27
+  Y: 0

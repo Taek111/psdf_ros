@@ -1,4 +1,4 @@
-robot_info: 
+robot_info:
   max_speed: [0.6,1.0]
   max_acce: [1.0,  1.0]
   length: 0.6
@@ -23,9 +23,9 @@ goal_index_threshold: 1
 # Tune parameters
 iter_threshold: 0.1
 slack_gain: 3
-max_sd: 0.2 
+max_sd: 0.2
 min_sd: 0.01
-ws: 50.0  # 50.0 에서 변경
+ws: 50.0
 wu: 1.0   #1
 ro1: 200
 ro2: 1.0
@@ -48,7 +48,3 @@ min_radius: 0.0
 # for frame
 target_frame: map
 base_frame: base_link
-
-
-
-

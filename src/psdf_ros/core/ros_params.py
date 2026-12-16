@@ -13,6 +13,7 @@ class PsdfRosParams:
 
     horizon: int = 15
     dt: float = 0.1
+    debug: bool = False
     ref_ds: float = 0.0
     obstacle_topic: str = "/obstacles"
     line_segment_topic: str = "/line_segments"
@@ -59,6 +60,7 @@ class PsdfRosParams:
         params = cls(
             horizon=gp("horizon", cls.horizon),
             dt=gp("dt", cls.dt),
+            debug=gp("debug", cls.debug),
             ref_ds=gp("ref_ds", cls.ref_ds),
             obstacle_topic=gp("obstacle_topic", cls.obstacle_topic),
             line_segment_topic=gp("line_segment_topic", cls.line_segment_topic),
