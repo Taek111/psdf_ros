@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from threading import Lock
 
+import numpy as np
 import torch
 import torch.nn as nn
 from .psdf import PSDF
@@ -36,6 +37,61 @@ class _CudaGraphEvaluation:
         return self.distance.clone(), self.gradient.clone()
 
 
+class _CudaMPCGraph:
+    """One in-flight horizon, including the two asynchronous host transfers."""
+
+    def __init__(self, psdf, inputs, batch_size, stream, key):
+        self.stream = stream
+        self.key = key
+        self.pending = False
+        with torch.inference_mode(False), torch.no_grad():
+            dtype = inputs[0].dtype
+            host_in = torch.zeros((batch_size, 3), dtype=dtype, device="cpu", pin_memory=True)
+            host_out = torch.empty((batch_size, 7), dtype=dtype, device="cpu", pin_memory=True)
+            self.src = host_in.numpy()
+            self.dst = host_out.numpy()
+            self.poses = inputs[0].new_empty(host_in.shape)
+
+            def evaluate():
+                self.poses.copy_(host_in, non_blocking=True)
+                params = psdf.mpc_params(*inputs, self.poses)
+                host_out.copy_(params, non_blocking=True)
+
+            # Compile the extension before capture. The NumPy views retain the
+            # pinned storage at the same addresses for the graph's lifetime.
+            warmup = torch.cuda.Stream(device=self.poses.device)
+            warmup.wait_stream(stream)
+            with torch.cuda.stream(warmup):
+                for _ in range(3):
+                    evaluate()
+            warmup.synchronize()
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=warmup):
+                evaluate()
+
+    def start(self, poses):
+        if self.pending:
+            raise RuntimeError("Previous MPC horizon is still in flight")
+        np.copyto(self.src, poses)
+        if not np.isfinite(self.src).all():
+            raise ValueError("pose values must be finite in the model precision")
+        self.graph.replay()
+        self.pending = True
+        return self
+
+    def finish(self, dtype=None):
+        if not self.pending:
+            raise RuntimeError("No MPC horizon is in flight")
+        try:
+            self.stream.synchronize()
+            if not np.isfinite(self.dst).all():
+                raise ValueError("model phi and gradient outputs must be finite")
+            # acados tightens phi in place. Give it independent storage.
+            return self.dst.copy() if dtype is None else self.dst.astype(dtype)
+        finally:
+            self.pending = False
+
+
 class psdfWrapper(nn.Module):
     """Distance-only API from the source model, with an analytic backward pass.
 
@@ -55,6 +111,7 @@ class psdfWrapper(nn.Module):
         self._graph_batch_size = graph_batch_size
         self._cuda_graph = None
         self._cuda_graph_key = None
+        self._mpc_graph = None
 
         self.K_max = K_max
         self.E_max = E_max
@@ -70,6 +127,9 @@ class psdfWrapper(nn.Module):
         return self.A.device
 
     def _reset_cuda_graph(self):
+        if self._mpc_graph is not None:
+            self._mpc_graph.stream.synchronize()
+            self._mpc_graph = None
         if self._cuda_graph is not None:
             self._cuda_graph.stream.synchronize()
             self._cuda_graph = None
@@ -87,6 +147,7 @@ class psdfWrapper(nn.Module):
         state = super().__getstate__()
         state["_cuda_graph"] = None
         state["_cuda_graph_key"] = None
+        state["_mpc_graph"] = None
         return state
 
     def __setstate__(self, state):
@@ -96,6 +157,7 @@ class psdfWrapper(nn.Module):
         self.__dict__.setdefault("_edge_slots", self.E_max)
         self.__dict__.setdefault("_cuda_graph", None)
         self.__dict__.setdefault("_cuda_graph_key", None)
+        self._mpc_graph = None
 
     @torch.no_grad()
     def update_edge_clusters(self, clusters_A, clusters_B, clusters_mask=None):
@@ -221,6 +283,39 @@ class psdfWrapper(nn.Module):
 
 class PSDFWrapper(psdfWrapper):
     """ROS API used by the optimizer and the CasADi linearization bridge."""
+
+    def _get_mpc_graph(self):
+        if (not self.use_cuda_graph or not self.A.is_cuda or not self._graph_batch_size
+                or not self.K_max or not self._edge_slots
+                or self.A.dtype not in (torch.float32, torch.float64)):
+            return None
+        with torch.cuda.device(self.device):
+            if torch.cuda.is_current_stream_capturing() or torch.is_autocast_enabled():
+                return None
+            stream = torch.cuda.current_stream()
+            slots = self._edge_slots
+            key = (self._graph_batch_size, self.A.dtype, slots, stream, self.psdf.backend,
+                   torch.get_float32_matmul_precision())
+            # Capture full capacity. Only the mask and coordinates change when
+            # a ROS callback replaces obstacles or reduces their count.
+            with _CUDA_GRAPH_LOCK:
+                if self._mpc_graph is None or self._mpc_graph.key != key:
+                    inputs = self.A[:, :slots], self.B[:, :slots], self.mask[:, :slots]
+                    self._mpc_graph = _CudaMPCGraph(
+                        self.psdf, inputs, self._graph_batch_size, stream, key)
+                return self._mpc_graph
+
+    def warmup_mpc(self):
+        """Capture with empty masks before ROS starts accepting requests."""
+        if self._get_mpc_graph() is None:
+            self.warmup()
+
+    def start_mpc_query(self, poses: np.ndarray):
+        """Keep the obstacle snapshot stable until the caller finishes the query."""
+        if not self.active_clusters or poses.shape != (self._graph_batch_size, 3):
+            return None
+        graph = self._get_mpc_graph()
+        return graph.start(poses) if graph is not None else None
 
     def forward(self, pose: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return distance (B,) and world-frame pose gradient (B, 3)."""

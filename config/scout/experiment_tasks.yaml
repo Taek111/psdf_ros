@@ -1,4 +1,4 @@
-# Each enabled planner runs each segment once by default.
+# PSDF runs 20 trials per segment, 60 trials in total.
 # Use [psdf, teb, rda] to compare all three with instrumented TEB and RDA installed.
 # Nominal poses; autorun adds Gaussian x/y/yaw noise before each trial reset.
 frame_id: map
@@ -10,7 +10,9 @@ poses:
   C: {x: 14.8377, y: -0.333, z: 0.01, yaw: 0.0}
   D: {x: 27.436, y: -0.150, z: 0.01, yaw: 0.0}
 tasks:
-  - {name: B_to_C, start: B, goal: C, trials: 1}
+  - {name: A_to_B, start: A, goal: B, trials: 20}  # Broad Corridor
+  - {name: B_to_C, start: B, goal: C, trials: 20}  # Narrow Corridor
+  - {name: C_to_D, start: C, goal: D, trials: 20}  # Cluttered Obstacle Field
 limits:
   navigation_timeout_sec: 100.0  # ROS simulation time, excluding reset/startup
   wall_timeout_sec: 600.0       # wall-clock watchdog, not a navigation metric

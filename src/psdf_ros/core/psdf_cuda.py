@@ -22,9 +22,10 @@ def load_kernel():
     from torch.utils.cpp_extension import load
 
     source = Path(__file__).with_name("cuda") / "psdf.cu"
-    load(name="psdf_witness_2d", sources=[str(source)],
+    # The standalone MPC project registers a different operator signature.
+    load(name="psdf_ros_witness_2d", sources=[str(source)],
          extra_cuda_cflags=["-O3", "--fmad=false"], is_python_module=False)
-    return torch.ops.psdf_witness_2d.evaluate.default
+    return torch.ops.psdf_ros_witness_2d.evaluate.default
 
 
 @lru_cache(maxsize=1)
@@ -38,10 +39,11 @@ def _optional_kernel():
 
 
 def evaluate(model, A, B, mask, poses, *, required):
+    """Return packed [pose, distance, gradient] rows, or None for fallback."""
     # Only loading failures may fall back. Errors from a running kernel
     # must reach the caller, including when backend='auto'.
     kernel = load_kernel() if required else _optional_kernel()
     if kernel is None:
         return None
     return kernel(A.contiguous(), B.contiguous(), mask.contiguous(), poses.contiguous(),
-                  model.V, model.n, model._lengths, model.poly_min, model.poly_max)
+                  model.V, model.n, model._lengths, model.poly_min)

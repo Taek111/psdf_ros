@@ -1,7 +1,7 @@
-// CUDA backend for the convex quadrilateral footprint in models/psdf.py.
-// The first kernel keeps pair geometry in registers. Only one result per
-// (pose, obstacle) is materialized for the second kernel to reduce.
+// One block per pose. Keep witnesses and the obstacle minimum on chip,
+// then write one complete [pose, distance, world gradient] row for acados.
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <limits>
 #include <ATen/core/Tensor.h>
 #include <ATen/ops/empty.h>
@@ -161,19 +161,11 @@ __device__ Result<T> matched(T gap,T kgR,T kgO,XY<T> nr,XY<T> no,
 }
 
 template<int W, class T>
-__global__ void pairwise(
-    const XY<T>* A, const XY<T>* B, const bool* valid, const T* poses,
-    const XY<T>* V, const XY<T>* N, const T* lengths, const T* poly_min, const T* poly_max,
-    int batches, int clusters, int edges, Result<T>* pairs) {
-    // A tile of W neighboring threads handles one pair. Keep the final padded
-    // tile live for full-warp shuffles but never read or write out of bounds.
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int lane = tid % W, pair = tid / W;
-    int safe = pair < batches*clusters ? pair : 0;
-    int cluster = safe % clusters;
-    const T* pose = poses + 3*(safe/clusters);
-    T c = cos(pose[2]), s = sin(pose[2]);
-    XY<T> origin = {pose[0],pose[1]};
+__device__ __forceinline__ Result<T> evaluate_pair(
+    const XY<T>* A, const XY<T>* B, const bool* valid, XY<T> origin, T c, T s,
+    const XY<T>* V, const XY<T>* N, const T* lengths, const T* poly_min,
+    int cluster, int edges) {
+    int lane = threadIdx.x % W;
     int idx = cluster*edges + lane;
     bool ok = lane < edges && valid[idx];
     XY<T> zero = {0,0};
@@ -231,32 +223,47 @@ __global__ void pairwise(
     Result<T> sat={gap,0,0,0};
     if (__any_sync(FULL,isfinite(gap) && gap<=0))
         sat=matched<W>(gap,kgR,kgO,axis,no,oppMax,oppMin,a,b,ok,V);
-    if (lane!=0 || pair>=batches*clusters) return;
-    if (!isfinite(gap)) {
-        pairs[pair]={inf,0,0,0};
-    } else if (gap>0) {
-        T d=sqrt(-closest.key), inv=d>0?T(1)/d:T(0);
-        pairs[pair]={d,closest.xy.x*inv,closest.xy.y*inv,
-                     (T(.5)*closest.lo+T(.5)*closest.hi)*inv};
-    } else {
-        pairs[pair]=sat;
-    }
+    if (!isfinite(gap)) return {inf,0,0,0};
+    if (gap<=0) return sat;
+    T d=sqrt(-closest.key), inv=d>0?T(1)/d:T(0);
+    return {d,closest.xy.x*inv,closest.xy.y*inv,
+            (T(.5)*closest.lo+T(.5)*closest.hi)*inv};
 }
 
-template<class T>
-__global__ void minimum(const Result<T>* pairs, const T* poses, int clusters,
-                        T* distance, T* gradient) {
-    int row = blockIdx.x, tid = threadIdx.x;
+template<int W, class T>
+__global__ void batch_query(
+    const XY<T>* A, const XY<T>* B, const bool* valid, const T* poses,
+    const XY<T>* V, const XY<T>* N, const T* lengths, const T* poly_min,
+    int clusters, int edges, T* params) {
+    const int tid = threadIdx.x;
+    const T* pose = poses + 3*blockIdx.x;
+    const T c = cos(pose[2]), s = sin(pose[2]);
+    const XY<T> origin = {pose[0],pose[1]};
+    // Tile large scenes in shared memory. Accumulate obstacle k on lane
+    // k % THREADS in the same order as the original two-kernel reduction.
+    __shared__ Result<T> pairs[THREADS];
     Best<T> best;
-    for (int k=tid; k<clusters; k+=THREADS) {
-        Result<T> item = pairs[row*clusters+k];
-        if (isfinite(item.distance))
-            best.add(-item.distance, {item.x,item.y}, item.yaw);
+    for (int base=0; base<clusters; base+=THREADS) {
+        const int count = min(THREADS, clusters-base);
+        for (int offset=0; offset<count; offset+=blockDim.x/W) {
+            const int k = offset + tid/W;
+            // Padded tiles must participate in every full-warp shuffle.
+            Result<T> item = evaluate_pair<W>(A,B,valid,origin,c,s,V,N,lengths,poly_min,
+                                               k<count ? base+k : 0, edges);
+            if (tid%W==0 && k<count) pairs[k] = item;
+        }
+        __syncthreads();
+        if (tid<count) {
+            Result<T> item = pairs[tid];
+            if (isfinite(item.distance))
+                best.add(-item.distance, {item.x,item.y}, item.yaw);
+        }
+        if (base+THREADS<clusters) __syncthreads();
     }
     best.template reduce<32>();
     // Store plain scalars, so shared memory needs no dynamic initialization.
     __shared__ T partial[THREADS/32][5];
-    if (tid%32 == 0) {
+    if (tid<THREADS && tid%32 == 0) {
         T* dst = partial[tid/32];
         dst[0]=best.key; dst[1]=best.xy.x; dst[2]=best.xy.y;
         dst[3]=best.yaw; dst[4]=best.count;
@@ -271,38 +278,37 @@ __global__ void minimum(const Result<T>* pairs, const T* poses, int clusters,
     acc.template reduce<32>();
     if (tid != 0) return;
     T w = acc.count > 0 ? T(1)/acc.count : T(0);
-    T c = cos(poses[row*3+2]), s = sin(poses[row*3+2]);
     XY<T> world = local(mul(w,acc.xy),c,-s);
-    distance[row] = acc.count > 0 ? -acc.key : T(1e6);
-    gradient[row*3] = world.x;
-    gradient[row*3+1] = world.y;
-    gradient[row*3+2] = w*acc.yaw;
+    T* out = params + 7*blockIdx.x;
+    out[0] = origin.x;
+    out[1] = origin.y;
+    out[2] = pose[2];
+    out[3] = acc.count > 0 ? -acc.key : T(1e6);
+    out[4] = world.x;
+    out[5] = world.y;
+    out[6] = w*acc.yaw;
 }
 
 using at::Tensor;
 template<int W, class T>
 void launch(const Tensor& A, const Tensor& B, const Tensor& mask, const Tensor& poses,
             const Tensor& V, const Tensor& N, const Tensor& lengths,
-            const Tensor& poly_min, const Tensor& poly_max, Tensor& d, Tensor& g) {
+            const Tensor& poly_min, Tensor& params) {
     const int batch = poses.size(0), clusters = A.size(0), edges = A.size(1);
-    Tensor scratch = at::empty({batch, clusters, 4}, A.options());
-    auto* pairs = reinterpret_cast<Result<T>*>(scratch.data_ptr<T>());
+    const int threads = std::clamp(((clusters*W+31)/32)*32, THREADS, 256);
     auto stream = c10::cuda::getCurrentCUDAStream().stream();
-    const int blocks = (batch*clusters*W + THREADS-1) / THREADS;
-    pairwise<W,T><<<blocks,THREADS,0,stream>>>(
+    batch_query<W,T><<<batch,threads,0,stream>>>(
         reinterpret_cast<const XY<T>*>(A.data_ptr<T>()),
         reinterpret_cast<const XY<T>*>(B.data_ptr<T>()),mask.data_ptr<bool>(),poses.data_ptr<T>(),
         reinterpret_cast<const XY<T>*>(V.data_ptr<T>()),reinterpret_cast<const XY<T>*>(N.data_ptr<T>()),
-        lengths.data_ptr<T>(),poly_min.data_ptr<T>(),poly_max.data_ptr<T>(),batch,clusters,edges,pairs);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    minimum<T><<<batch,THREADS,0,stream>>>(pairs,poses.data_ptr<T>(),clusters,d.data_ptr<T>(),g.data_ptr<T>());
+        lengths.data_ptr<T>(),poly_min.data_ptr<T>(),clusters,edges,params.data_ptr<T>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-std::tuple<Tensor,Tensor> evaluate(
+Tensor evaluate(
     const Tensor& A, const Tensor& B, const Tensor& mask, const Tensor& poses,
     const Tensor& V, const Tensor& N, const Tensor& lengths,
-    const Tensor& poly_min, const Tensor& poly_max) {
+    const Tensor& poly_min) {
     TORCH_CHECK(A.is_cuda() && A.dim()==3 && A.size(2)==2 && A.size(0)>0 &&
                 A.size(1)>0 && A.size(1)<=16 && B.sizes()==A.sizes(), "Expected (K,E,2) CUDA edges");
     TORCH_CHECK(mask.device()==A.device() && mask.is_contiguous() &&
@@ -310,29 +316,28 @@ std::tuple<Tensor,Tensor> evaluate(
     TORCH_CHECK(poses.dim()==2 && poses.size(1)==3 && poses.size(0)>0 &&
                 poses.size(0)*A.size(0) < INT_MAX/32, "Invalid batch dimensions");
     TORCH_CHECK(V.dim()==2 && V.size(0)==4 && V.size(1)==2 && N.sizes()==V.sizes() &&
-                lengths.numel()==4 && poly_min.numel()==4 && poly_max.numel()==4, "Invalid footprint");
-    for (auto arg : {&A,&B,&poses,&V,&N,&lengths,&poly_min,&poly_max}) {
+                lengths.numel()==4 && poly_min.numel()==4, "Invalid footprint");
+    for (auto arg : {&A,&B,&poses,&V,&N,&lengths,&poly_min}) {
         TORCH_CHECK(arg->device()==A.device() && arg->is_contiguous() &&
                     arg->scalar_type()==A.scalar_type(), "Expected matching contiguous inputs");
     }
     const c10::cuda::CUDAGuard guard(A.device());
-    auto d = at::empty({poses.size(0)},A.options());
-    auto g = at::empty({poses.size(0),3},A.options());
+    auto params = at::empty({poses.size(0),7},A.options());
     if (A.scalar_type()==at::kFloat) {
-        if (A.size(1)<=4) launch<4,float>(A,B,mask,poses,V,N,lengths,poly_min,poly_max,d,g);
-        else launch<16,float>(A,B,mask,poses,V,N,lengths,poly_min,poly_max,d,g);
+        if (A.size(1)<=4) launch<4,float>(A,B,mask,poses,V,N,lengths,poly_min,params);
+        else launch<16,float>(A,B,mask,poses,V,N,lengths,poly_min,params);
     } else {
         TORCH_CHECK(A.scalar_type()==at::kDouble, "Expected float32 or float64");
-        if (A.size(1)<=4) launch<4,double>(A,B,mask,poses,V,N,lengths,poly_min,poly_max,d,g);
-        else launch<16,double>(A,B,mask,poses,V,N,lengths,poly_min,poly_max,d,g);
+        if (A.size(1)<=4) launch<4,double>(A,B,mask,poses,V,N,lengths,poly_min,params);
+        else launch<16,double>(A,B,mask,poses,V,N,lengths,poly_min,params);
     }
-    return {d,g};
+    return params;
 }
 } // namespace
 
-TORCH_LIBRARY(psdf_witness_2d, m) {
-    m.def("evaluate(Tensor A, Tensor B, Tensor mask, Tensor poses, Tensor V, Tensor N, Tensor lengths, Tensor poly_min, Tensor poly_max) -> (Tensor, Tensor)");
+TORCH_LIBRARY(psdf_ros_witness_2d, m) {
+    m.def("evaluate(Tensor A, Tensor B, Tensor mask, Tensor poses, Tensor V, Tensor N, Tensor lengths, Tensor poly_min) -> Tensor");
 }
-TORCH_LIBRARY_IMPL(psdf_witness_2d, CUDA, m) {
+TORCH_LIBRARY_IMPL(psdf_ros_witness_2d, CUDA, m) {
     m.impl("evaluate", &evaluate);
 }

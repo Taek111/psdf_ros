@@ -105,3 +105,63 @@ class PSDFBackendTests(unittest.TestCase):
                     reference.update_edge_clusters(starts[:count], ends[:count])
                     expected = reference(POSES)
                     torch.testing.assert_close(tuple(t.cpu() for t in actual), expected)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_mpc_graph_reuses_buffers_with_changing_obstacles(self):
+        for dtype, slots, batch in [(torch.float32, 4, 16), (torch.float64, 16, 5)]:
+            with self.subTest(dtype=dtype, batch=batch):
+                wrapper = PSDFWrapper(SQUARE.to(dtype), 20, slots, "cuda",
+                                      graph_batch_size=batch, backend="cuda")
+                bridge = AnalyticPSDFCasADi(wrapper, "cuda")
+                wrapper.warmup_mpc()
+                graph = wrapper._mpc_graph
+                self.assertIsNotNone(graph)
+                poses = np.zeros((batch, 3), dtype=float)
+                poses[:, 0] = np.arange(batch) / 32.  # Exact in FP32 and FP64.
+                near, far = SQUARE + torch.tensor([2., 0.]), SQUARE + torch.tensor([5., 0.])
+                starts = torch.stack([far, near])
+                ends = starts.roll(-1, 1)
+                wrapper.update_edge_clusters(starts, ends)
+                # No tensor evaluation, recapture or Python packing during replay.
+                with patch.object(wrapper.psdf, "mpc_params", side_effect=AssertionError), \
+                        patch.object(wrapper, "forward", side_effect=AssertionError):
+                    first = bridge.get_params(poses)
+                    wrapper.update_edge_clusters(starts[:1], ends[:1])
+                    second = bridge.get_params(poses)
+                self.assertIs(graph, wrapper._mpc_graph)
+                self.assertEqual(first.shape, (batch, 7))
+                np.testing.assert_array_equal(first[:, 3], 1. - poses[:, 0])
+                np.testing.assert_array_equal(second[:, 3], 4. - poses[:, 0])
+                self.assertFalse(np.shares_memory(first, second))
+
+                wrapper.update_edge_clusters([], [])
+                empty = bridge.get_params(poses)
+                np.testing.assert_array_equal(empty[:, 3], 1000.)
+                np.testing.assert_array_equal(empty[:, 4:], 0.)
+                wrapper.update_edge_clusters(starts[1:], ends[1:])
+                poses[:, 0] = 0.25
+                result = bridge.get_params(poses)
+                np.testing.assert_array_equal(result[:, :3], poses)
+                np.testing.assert_array_equal(result[:, 3], 0.75)
+                np.testing.assert_array_equal(result[:, 4], -1.)
+                self.assertIs(graph, wrapper._mpc_graph)
+                poses[-1, 0] = np.nan
+                with self.assertRaisesRegex(ValueError, "finite"):
+                    bridge.get_params(poses)
+                self.assertFalse(graph.pending)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_fused_tied_minimum_across_shared_memory_tiles(self):
+        # Three equally close obstacles on both sides of the robot. The votes
+        # cross two shared-memory boundaries and include a partial final tile.
+        for slots in (4, 16):
+            wrapper = PSDFWrapper(SQUARE, 257, slots, "cuda", backend="cuda",
+                                  use_cuda_graph=False)
+            starts = SQUARE.repeat(257, 1, 1)
+            starts[:, :, 0] += 6.
+            starts[[0, 128], :, 0] -= 8.
+            starts[256, :, 0] -= 4.
+            wrapper.update_edge_clusters(starts, starts.roll(-1, 1))
+            d, g = wrapper(POSES[0])
+            torch.testing.assert_close(d.cpu(), torch.tensor([1.]))
+            torch.testing.assert_close(g.cpu(), torch.tensor([[1./3., 0., 0.]]))

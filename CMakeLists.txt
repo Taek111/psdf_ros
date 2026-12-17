@@ -7,7 +7,7 @@ find_package(catkin REQUIRED COMPONENTS
 )
 catkin_python_setup()
 
-add_message_files(FILES EdgeSegment.msg EdgeCluster.msg EdgeClusters.msg)
+add_message_files(FILES ControllerTiming.msg EdgeSegment.msg EdgeCluster.msg EdgeClusters.msg)
 add_service_files(FILES PsdfMpc.srv)
 generate_messages(DEPENDENCIES geometry_msgs nav_msgs std_msgs)
 
@@ -18,7 +18,7 @@ catkin_package(
     angles costmap_2d geometry_msgs nav_core nav_msgs pluginlib roscpp std_msgs tf2 tf2_geometry_msgs tf2_ros
 )
 
-add_library(psdf_ros_local_planner SHARED src/psdf_local_planner.cpp)
+add_library(psdf_ros_local_planner SHARED src/psdf_local_planner.cpp src/timed_local_planner.cpp)
 target_include_directories(psdf_ros_local_planner PRIVATE include ${catkin_INCLUDE_DIRS})
 add_dependencies(psdf_ros_local_planner ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 target_link_libraries(psdf_ros_local_planner ${catkin_LIBRARIES})

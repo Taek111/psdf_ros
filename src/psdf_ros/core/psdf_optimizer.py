@@ -472,10 +472,8 @@ class PSDFOptimizer:
             turns = np.rint((self.state._x[2] - states[0, 2]) / (2 * np.pi))
             states[:, 2] += turns * (2 * np.pi)
 
-        for stage in range(self.N):
-            self.solver.set(stage, "x", states[stage])
-            self.solver.set(stage, "u", inputs[stage])
-        self.solver.set(self.N, "x", states[-1])
+        self.solver.set_flat("x", states.ravel())
+        self.solver.set_flat("u", inputs.ravel())
         return states
 
     def _shifted_solution(self, solution):
@@ -550,24 +548,31 @@ class PSDFOptimizer:
     def solve_nlp(self):
         """Linearize about the RTI nominal and solve using the measured x0."""
         start = time.perf_counter()
-        self.solver.set(0, "lbx", self.state._x)
-        self.solver.set(0, "ubx", self.state._x)
         nominal = self.add_warm_start(self.param, self._system)
-        for stage in range(1, self.last_trust_stage + 1):
-            self.solver.constraints_set(stage, "lbx", nominal[stage] - self.pose_half_width)
-            self.solver.constraints_set(stage, "ubx", nominal[stage] + self.pose_half_width)
-
+        # One N+1 query, including the terminal pose. Keep the same obstacle
+        # snapshot through the asynchronous read and the decision to tighten.
         with self._psdf_lock:
-            params = self.psdf_model.get_params(nominal).astype(float)
             has_obstacles = self.psdf_wrapper.active_clusters > 0
+            pending = self.psdf_model.start_params(nominal)
+            try:
+                self.solver.set(0, "lbx", self.state._x)
+                self.solver.set(0, "ubx", self.state._x)
+                for stage in range(1, self.last_trust_stage + 1):
+                    self.solver.constraints_set(stage, "lbx", nominal[stage] - self.pose_half_width)
+                    self.solver.constraints_set(stage, "ubx", nominal[stage] + self.pose_half_width)
+            finally:
+                # Drain even if a setter fails before the next callback or solve.
+                if pending is not None:
+                    params = pending.finish(dtype=float)
+            if pending is None:
+                params = self.psdf_model.get_params(nominal).astype(float, copy=False)
         if has_obstacles:
             # [pose, phi, gradient]. Tighten only the intercept on stages 1..Ntr
             # (Eqs. 20-23). Never relax the row in deep penetration.
             phi = params[1:self.last_trust_stage + 1, 3]
             gamma = 0.5 * (self.r_max + phi) * self.rho_theta**2 + self.rho_p * self.rho_theta
             phi -= np.maximum(gamma, 0.0)
-        for stage, row in enumerate(params):
-            self.solver.set(stage, "p", row)
+        self.solver.set_flat("p", params.ravel())
 
         status = self.solver.solve()
         solve_time = time.perf_counter() - start
@@ -667,7 +672,7 @@ class PSDFOptimizer:
             backend=backend,
             graph_batch_size=self.N + 1 if self.N is not None else None,
         )
-        self.psdf_wrapper.warmup()
+        self.psdf_wrapper.warmup_mpc()
 
         # The wrapper returns both distance and analytic gradient without autograd.
         self.psdf_model = AnalyticPSDFCasADi(self.psdf_wrapper, device=self.device)
@@ -681,8 +686,8 @@ class AcadosSolution:
         self.N = N
         self.variables = variables
         self.status = status
-        self._states = np.stack([solver.get(i, "x") for i in range(N + 1)], axis=1)
-        self._inputs = np.stack([solver.get(i, "u") for i in range(N)], axis=1)
+        self._states = solver.get_flat("x").reshape(N + 1, -1).T
+        self._inputs = solver.get_flat("u").reshape(N, -1).T
 
     def value(self, var_expr):
         """Get the value of a variable expression"""

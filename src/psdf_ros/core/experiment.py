@@ -135,8 +135,40 @@ def describe(values):
             "stddev": statistics.pstdev(values), "max": ordered[-1], "p95": p95}
 
 
-def summarize(results, solver_calls=None):
-    """Aggregate every trial, successful navigation, and call-weighted solver time.
+def controller_metrics(durations_sec):
+    """Report complete computeVelocityCommands calls in milliseconds."""
+    stats = describe(durations_sec)
+    return {
+        "controller_sample_count": stats["count"],
+        "computation_time_mean_ms": stats["mean"] * 1000 if stats["count"] else None,
+        "computation_time_p95_ms": stats["p95"] * 1000 if stats["count"] else None,
+    }
+
+
+def _durations_by_run(results, calls):
+    samples = defaultdict(list)
+    if calls is None:
+        return samples
+    runs = {row["run_id"]: row for row in results}
+    if len(runs) != len(results):
+        raise ValueError("Trial run_id values must be unique")
+    for sample in calls:
+        row = runs.get(sample.get("run_id"))
+        if row is None or sample.get("planner", row["planner"]) != row["planner"]:
+            continue
+        duration = float(sample["duration_sec"])
+        if not math.isfinite(duration) or duration < 0:
+            raise ValueError("Timing samples must be finite, nonnegative seconds")
+        samples[row["run_id"]].append(duration)
+    return samples
+
+
+def summarize(results, solver_calls=None, controller_calls=None):
+    """Aggregate navigation outcomes, controller calls and internal solver times.
+
+    Computation time pools all complete controller calls from success and failure
+    trials, including false returns. Exclude infrastructure errors. Require raw
+    calls for both metrics so partial logs and old solver-only data stay blank.
 
     attempts/success_rate include infrastructure errors in their denominator.
     navigation_attempts/navigation_success_rate separately cover success/failure
@@ -150,19 +182,8 @@ def summarize(results, solver_calls=None):
     per-trial percentiles. Incomplete raw data therefore leaves p95 blank.
     """
     results = list(results)
-    samples_by_run = defaultdict(list)
-    if solver_calls is not None:
-        runs = {row["run_id"]: row for row in results}
-        if len(runs) != len(results):
-            raise ValueError("Trial run_id values must be unique")
-        for sample in solver_calls:
-            row = runs.get(sample.get("run_id"))
-            if row is None or sample.get("planner", row["planner"]) != row["planner"]:
-                continue
-            duration = float(sample["duration_sec"])
-            if not math.isfinite(duration) or duration < 0:
-                raise ValueError("Solver durations must be finite, nonnegative seconds")
-            samples_by_run[row["run_id"]].append(duration)
+    samples_by_run = _durations_by_run(results, solver_calls)
+    controller_by_run = _durations_by_run(results, controller_calls)
     grouped = defaultdict(list)
     for result in results:
         grouped[(result["planner"], result["task"])].append(result)
@@ -174,6 +195,13 @@ def summarize(results, solver_calls=None):
                               if r.get("navigation_time_sec") not in (None, ""))
         navigation_wall = describe(r["navigation_wall_time_sec"] for r in successes
                                    if r.get("navigation_wall_time_sec") not in (None, ""))
+        controller_count = sum(r.get("controller_sample_count", 0) for r in navigation_attempts)
+        controller_complete = (controller_calls is not None and controller_count > 0 and all(
+            len(controller_by_run[r["run_id"]]) == r.get("controller_sample_count")
+            for r in navigation_attempts))
+        computation = controller_metrics(
+            duration for r in navigation_attempts for duration in controller_by_run[r["run_id"]]
+        ) if controller_complete else controller_metrics([])
         for result in group:
             count = result["solver_sample_count"]
             if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -214,6 +242,8 @@ def summarize(results, solver_calls=None):
             "navigation_time_max_sec": navigation["max"],
             "navigation_wall_time_mean_sec": navigation_wall["mean"],
             "navigation_wall_time_p95_sec": navigation_wall["p95"],
+            **computation,
+            "controller_timing_complete": controller_complete,
             "trials_without_solver_samples": len(group) - len(measured),
             "solver_sample_count": count,
             "solver_time_mean_sec": pooled["mean"] if pooled else mean,

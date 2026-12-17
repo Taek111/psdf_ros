@@ -1,17 +1,21 @@
-"""CPU regression tests for the acados RTI bounds and PSDF safety rows."""
+"""Regression tests for the acados RTI bounds and PSDF safety rows."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+import torch
 
 from psdf_ros.core.psdf_optimizer import PSDFOptimizer, PSDFOptimizerConfig
 from psdf_ros.core.utils import AckermannSystem, DifferentialDriveSystem, State
 
 
 class PSDFOptimizerTests(unittest.TestCase):
-    def make_optimizer(self, horizon=3, stages=1, ackermann=False, soft=False):
+    def make_optimizer(self, horizon=3, stages=1, ackermann=False, soft=False, device="cpu"):
         cfg = PSDFOptimizerConfig()
-        cfg.device = "cpu"
+        cfg.device = device
+        if device == "cuda":
+            cfg.psdf_backend = "cuda"
         cfg.horizon, cfg.tf = horizon, 0.1 * horizon
         cfg.trust_region_stages = stages
         cfg.vmin, cfg.vmax = -0.9, 0.6  # the forward limit defines the box
@@ -108,3 +112,34 @@ class PSDFOptimizerTests(unittest.TestCase):
         slack = opt.solver.get(opt.N, "sl")[0]
         self.assertGreater(slack, 0.0)
         self.assertAlmostEqual(x[0, -1] - 2.0 - 0.145, slack, delta=1e-6)
+
+    def test_one_horizon_and_flat_solver_io(self):
+        opt = self.make_optimizer(horizon=15, stages=5)
+        solver = opt.solver
+        with patch.object(solver, "set_flat", wraps=solver.set_flat) as write, \
+                patch.object(solver, "get_flat", wraps=solver.get_flat) as read, \
+                patch.object(opt.psdf_model, "get_params", wraps=opt.psdf_model.get_params) as query:
+            solution = opt.solve_nlp()
+        self.assertEqual(solution.status, 0)
+        query.assert_called_once()
+        self.assertEqual(query.call_args.args[0].shape, (16, 3))
+        self.assertEqual([(c.args[0], c.args[1].size) for c in write.call_args_list],
+                         [("x", 48), ("u", 30), ("p", 112)])
+        self.assertEqual([c.args[0] for c in read.call_args_list], ["x", "u"])
+        self.assertEqual(solution.get_state_trajectory().shape, (3, 16))
+        self.assertEqual(solution.get_input_trajectory().shape, (2, 15))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_failed_setter_drains_graph_before_next_update(self):
+        opt = self.make_optimizer(horizon=15, stages=5, device="cuda")
+        graph = opt.psdf_wrapper._mpc_graph
+        opt.psdf_wrapper.add_rectangle_obstacle(2., 3., -1., 1.)
+        with patch.object(opt.solver, "constraints_set", side_effect=RuntimeError("setter failed")):
+            with self.assertRaisesRegex(RuntimeError, "setter failed"):
+                opt.solve_nlp()
+        self.assertFalse(graph.pending)
+        opt.psdf_wrapper.add_rectangle_obstacle(4., 5., -1., 1.)
+        with patch.object(opt.psdf_model, "get_params", side_effect=AssertionError):
+            self.assertEqual(opt.solve_nlp().status, 0)
+        self.assertIs(graph, opt.psdf_wrapper._mpc_graph)
+        self.assertAlmostEqual(opt.solver.get(15, "p")[3], 3.9, places=6)

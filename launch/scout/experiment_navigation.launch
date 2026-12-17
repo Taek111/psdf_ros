@@ -40,6 +40,7 @@
   </group>
 
   <group unless="$(arg autorun)">
+    <arg name="controller_plugin" value="$(eval 'teb_local_planner/TebLocalPlannerROS' if arg('planner') == 'teb' else 'psdf_ros/PSDFLocalPlanner')" />
     <group if="$(eval arg('planner') == 'psdf')">
       <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="$(arg node_output)" clear_params="true">
         <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" />
@@ -76,7 +77,11 @@
     </group>
 
     <node name="move_base" pkg="move_base" type="move_base" output="$(arg node_output)" clear_params="true">
-      <param name="base_local_planner" value="$(eval 'teb_local_planner/TebLocalPlannerROS' if arg('planner') == 'teb' else 'psdf_ros/PSDFLocalPlanner')" />
+      <!-- Each autorun child owns one fresh controller. Manual navigation stays direct. -->
+      <param name="base_local_planner" value="$(eval 'psdf_ros/TimedLocalPlanner' if arg('controller_only') else arg('controller_plugin'))" />
+      <param name="TimedLocalPlanner/plugin" value="$(arg controller_plugin)" />
+      <param name="TimedLocalPlanner/planner" value="$(arg planner)" type="str" />
+      <param name="TimedLocalPlanner/run_id" value="$(arg run_id)" type="str" />
       <param name="base_global_planner" value="navfn/NavfnROS" />
       <rosparam file="$(arg config_dir)/move_base_params.yaml" />
       <rosparam file="$(arg config_dir)/costmap_common_params.yaml" ns="global_costmap" />

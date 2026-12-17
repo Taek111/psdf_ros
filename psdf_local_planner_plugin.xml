@@ -8,4 +8,9 @@
       PSDF-MPC based nav_core local planner that bridges move_base goals to the /psdf_mpc service, handling odom feedback and tolerance checking.
     </description>
   </class>
+  <class name="psdf_ros/TimedLocalPlanner"
+         type="psdf_ros::TimedLocalPlanner"
+         base_class_type="nav_core::BaseLocalPlanner">
+    <description>Measure each complete nav_core velocity command call during Scout trials.</description>
+  </class>
 </library>

@@ -47,6 +47,14 @@ class AnalyticPSDFCasADi:
     def get_sym_params(self):
         return self._sym_params
 
+    def start_params(self, poses: np.ndarray):
+        """Launch the fixed CUDA horizon while the CPU prepares acados."""
+        if self.device.type == "cuda":
+            submit = getattr(self.model, "start_mpc_query", None)
+            if submit is not None:
+                return submit(poses)
+        return None
+
     def get_params(self, pose: Union[np.ndarray, Tensor]) -> np.ndarray:
         pose_array = np.asarray(
             pose.detach().cpu().numpy() if isinstance(pose, Tensor) else pose
@@ -60,6 +68,10 @@ class AnalyticPSDFCasADi:
             raise ValueError(f"expected pose shape (B, 3), got {pose_array.shape}")
         if not np.issubdtype(pose_array.dtype, np.number):
             raise TypeError("pose values must be numeric")
+        pending = self.start_params(pose_array)
+        if pending is not None:
+            params = pending.finish()
+            return params[0] if single_pose else params
         if not np.isfinite(pose_array).all():
             raise ValueError("pose values must be finite")
 
@@ -70,9 +82,9 @@ class AnalyticPSDFCasADi:
             raise ValueError(f"model phi must have shape (B,), got {tuple(phi.shape)}")
         if gradient.shape != (pose_tensor.shape[0], 3):
             raise ValueError(f"model gradient must have shape (B, 3), got {tuple(gradient.shape)}")
-        if not torch.isfinite(phi).all() or not torch.isfinite(gradient).all():
-            raise ValueError("model phi and gradient outputs must be finite")
-
         params = torch.cat((pose_tensor, phi.unsqueeze(1), gradient), dim=1)
         params_array = params.detach().cpu().numpy()
+        # Validate once after the transfer instead of synchronizing two scalars.
+        if not np.isfinite(params_array).all():
+            raise ValueError("model phi and gradient outputs must be finite")
         return params_array[0] if single_pose else params_array
