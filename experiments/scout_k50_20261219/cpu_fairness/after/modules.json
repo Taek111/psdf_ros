@@ -1,0 +1,49 @@
+{
+  "modules": {
+    "psdf_ros.msg": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/msg/__init__.py",
+      "sha256": "5234c1b9ab9b2204c3d0dd0520612a99f26189c515cc69770ab0d1e97eb4aeca"
+    },
+    "psdf_ros.srv": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/srv/__init__.py",
+      "sha256": "8bbd16154d3f9c02c01fcf67ee8668095ef526609132f6a6d7ba932218e3a440"
+    },
+    "psdf_ros._psdf_cpu": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/_psdf_cpu.cpython-38-x86_64-linux-gnu.so",
+      "sha256": "570dcfec57fc83ee88a6a932388edb35aff6d620b3b2b492635291b6c96f5e32"
+    },
+    "psdf_ros._gjk_muli32": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/_gjk_muli32.cpython-38-x86_64-linux-gnu.so",
+      "sha256": "8295ac2ddc49c3e8cb44e026c49128b3d5ef09ecebc3e419a53b75b503bc8e0d"
+    },
+    "psdf_ros.core.cpu_distance": {
+      "path": "/home/dev/catkin_ws/src/psdf_ros/src/psdf_ros/core/cpu_distance.py",
+      "sha256": "40c50cfb384529c61bb0956d7f2febcb365f09692d52c41c6d629e75dab63750"
+    },
+    "psdf_ros.core.analytic_psdf_casadi": {
+      "path": "/home/dev/catkin_ws/src/psdf_ros/src/psdf_ros/core/analytic_psdf_casadi.py",
+      "sha256": "775840f651d607b7f3d0c765c16938491708b241827b28b2e9ffc154c1c5eb4d"
+    },
+    "psdf_ros.core.obstacle_detector": {
+      "path": "/home/dev/catkin_ws/src/psdf_ros/src/psdf_ros/core/obstacle_detector.py",
+      "sha256": "ebbed62f74a01ff9708e66499f1ebf54d98d18d915d8db2f5c2daf3d190498e9"
+    },
+    "psdf_ros.core.psdf_optimizer": {
+      "path": "/home/dev/catkin_ws/src/psdf_ros/src/psdf_ros/core/psdf_optimizer.py",
+      "sha256": "55ccd88a221c9f969459d472f0338a446f0c4e57a6880f7c61343e0ba90d0134"
+    },
+    "psdf_ros.core.psdf_wrapper": {
+      "path": "/home/dev/catkin_ws/src/psdf_ros/src/psdf_ros/core/psdf_wrapper.py",
+      "sha256": "408c2ce58dfdf2cd6c056609ae8cb7efa2559870b68192bfd6d502d79ccbe980"
+    }
+  },
+  "trace_sha256": "797a81c404819576a5523d31569c1193c58d61622eff8542b2808e04f6b7ae54",
+  "repeats": 3,
+  "warmup": 30,
+  "steps": 200,
+  "backends": [
+    "cuda",
+    "psdf_cpu",
+    "gjk_epa_cpu"
+  ]
+}

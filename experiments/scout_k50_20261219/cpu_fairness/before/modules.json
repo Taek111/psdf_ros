@@ -1,0 +1,49 @@
+{
+  "modules": {
+    "psdf_ros.msg": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/msg/__init__.py",
+      "sha256": "5234c1b9ab9b2204c3d0dd0520612a99f26189c515cc69770ab0d1e97eb4aeca"
+    },
+    "psdf_ros.srv": {
+      "path": "/home/dev/catkin_ws/devel/lib/python3/dist-packages/psdf_ros/srv/__init__.py",
+      "sha256": "8bbd16154d3f9c02c01fcf67ee8668095ef526609132f6a6d7ba932218e3a440"
+    },
+    "psdf_ros._psdf_cpu": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/_psdf_cpu.cpython-38-x86_64-linux-gnu.so",
+      "sha256": "8bcfa1707976d28f19c4fc7d5c61378f6bff93c00906d488f3e61f75b4578f97"
+    },
+    "psdf_ros._gjk_muli32": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/_gjk_muli32.cpython-38-x86_64-linux-gnu.so",
+      "sha256": "282912b6b7df0e907e465e64e4290e1275fcfda748cc1aa88e7a020325bddba5"
+    },
+    "psdf_ros.core.cpu_distance": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/core/cpu_distance.py",
+      "sha256": "473f650693e71ef5ccb5882495c961d4de004e57bb28229a7f30da7d7a597c16"
+    },
+    "psdf_ros.core.analytic_psdf_casadi": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/core/analytic_psdf_casadi.py",
+      "sha256": "d8bc658507ec8845410b07d7ff7b3c7f79f4be78c555de795350a0956c07ba8b"
+    },
+    "psdf_ros.core.obstacle_detector": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/core/obstacle_detector.py",
+      "sha256": "ebbed62f74a01ff9708e66499f1ebf54d98d18d915d8db2f5c2daf3d190498e9"
+    },
+    "psdf_ros.core.psdf_optimizer": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/core/psdf_optimizer.py",
+      "sha256": "55ccd88a221c9f969459d472f0338a446f0c4e57a6880f7c61343e0ba90d0134"
+    },
+    "psdf_ros.core.psdf_wrapper": {
+      "path": "/home/dev/catkin_ws/build/psdf_ros/scaling_20261219/cpu_fair/before_pkg/core/psdf_wrapper.py",
+      "sha256": "408c2ce58dfdf2cd6c056609ae8cb7efa2559870b68192bfd6d502d79ccbe980"
+    }
+  },
+  "trace_sha256": "797a81c404819576a5523d31569c1193c58d61622eff8542b2808e04f6b7ae54",
+  "repeats": 3,
+  "warmup": 30,
+  "steps": 200,
+  "backends": [
+    "cuda",
+    "psdf_cpu",
+    "gjk_epa_cpu"
+  ]
+}

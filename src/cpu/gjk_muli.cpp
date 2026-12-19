@@ -3,6 +3,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include "mpc_io.hpp"
 #include "muli/collision.h"
 #include "muli/polygon_shape.h"
 
@@ -96,9 +97,50 @@ Hit penetrating(const Polygon& a, const Transform& pose, const Polygon& b,
 
 class Scene {
     Poly robot;
+    Vec2 pivot;
+    Poly shifted;
     std::vector<Poly> obstacles;
+
+    explicit Scene(const Array& vertices) : robot(polygon(vertices)), pivot(robot->GetVertex(0)) {
+        // Muli seeds GJK from the transform positions. At a zero origin the
+        // first support can be interior, so cache the same shape re-anchored
+        // at a nonzero vertex. Only the transformed pivot depends on yaw.
+        if (pivot == Vec2::zero) pivot = robot->GetVertex(1);
+        shifted = std::make_unique<Polygon>(*robot, Transform(-pivot));
+    }
+
+    Vec2 query_pose(Scalar x, Scalar y, Scalar yaw, Scalar* result) const {
+        const Transform world(identity);
+        const Vec2 origin{x, y};
+        Transform pose(origin, yaw);
+        const Polygon* shape = robot.get();
+        if (origin == Vec2::zero) {
+            shape = shifted.get();
+            pose.position = Mul(pose.rotation, pivot);
+        }
+        Hit best{std::numeric_limits<Scalar>::infinity(), {}, {}};
+        for (const auto& b : obstacles) {
+            GJKResult gjk;
+            bool contact = GJK(shape, pose, b.get(), world, &gjk);
+            if (!std::isfinite(gjk.distance))
+                throw std::runtime_error("Non-finite GJK distance");
+            if (!contact && gjk.distance >= best.distance) continue;
+            Hit h = contact ? penetrating(*shape, pose, *b, gjk.simplex) : separated(gjk);
+            if (!std::isfinite(h.distance))
+                throw std::runtime_error("Non-finite EPA distance");
+            if (h.distance < best.distance) best = h;
+        }
+        result[0] = best.distance;
+        result[1] = best.normal.x;
+        result[2] = best.normal.y;
+        result[3] = Cross(best.witness - origin, best.normal);
+        if (!std::isfinite(result[3]) || !(best.normal.Length2() > 0))
+            throw std::runtime_error("Invalid Muli witness or normal");
+        return best.witness;
+    }
+
 public:
-    Scene(const Array& vertices, const Array& obs) : robot(polygon(vertices)) {
+    Scene(const Array& vertices, const Array& obs) : Scene(vertices) {
         if (obs.ndim() != 3 || obs.shape(2) != 2 || obs.shape(0) == 0)
             throw py::value_error("Expected (M,E,2) obstacles, M > 0");
         obstacles.reserve(obs.shape(0));
@@ -107,13 +149,30 @@ public:
     }
 
     // Preserve obstacle order (including exact ties) for mixed polygon sizes.
-    Scene(const Array& vertices, const py::list& obs) : robot(polygon(vertices)) {
+    Scene(const Array& vertices, const py::list& obs) : Scene(vertices) {
         if (obs.empty()) throw py::value_error("Expected at least one obstacle");
         obstacles.reserve(obs.size());
         for (auto item : obs) {
             if (!Array::check_(item)) throw py::type_error("Expected contiguous polygon arrays of matching precision");
             obstacles.push_back(polygon(py::reinterpret_borrow<Array>(item)));
         }
+    }
+
+    static Scene from_edges(const Array& vertices, const Array& starts, const Array& ends) {
+        Scene scene(vertices);
+        if (starts.ndim() != 3 || !starts.shape(0))
+            throw py::value_error("Expected nonempty (K,E,2) obstacle edges");
+        scene.obstacles.reserve(starts.shape(0));
+        mpc_io::for_each_polygon(starts, ends, [&](const Scalar* data, size_t count) {
+            scene.obstacles.push_back(polygon(data, count));
+        });
+        return scene;
+    }
+
+    py::array_t<double> query_params(const mpc_io::Poses& poses) const {
+        return mpc_io::query_params<Scalar, true>(poses, [this](Scalar x, Scalar y, Scalar yaw, Scalar* out) {
+            query_pose(x, y, yaw, out);
+        });
     }
 
     py::tuple query(const Array& poses, bool return_witness) const {
@@ -126,46 +185,19 @@ public:
             witnesses.emplace(py::array::ShapeContainer{q.shape(0), py::ssize_t(2)});
         auto d = distances.mutable_unchecked<1>();
         auto g = gradients.mutable_unchecked<2>();
-        const Transform world(identity);
         for (py::ssize_t i = 0; i < q.shape(0); ++i) {
             if (!std::isfinite(q(i,0)) || !std::isfinite(q(i,1)) || !std::isfinite(q(i,2)))
                 throw py::value_error("Non-finite pose");
-            const Vec2 origin{q(i,0), q(i,1)};
-            Transform pose(origin, q(i,2));
-            // Muli seeds GJK with the difference of transform positions. When
-            // both are zero the first support can be an interior point (e.g.
-            // identical squares). Re-anchor the same robot at a nonzero vertex.
-            const Polygon* shape = robot.get();
-            Poly shifted;
-            if (origin == Vec2::zero) {
-                Vec2 pivot = robot->GetVertex(0);
-                if (pivot == Vec2::zero) pivot = robot->GetVertex(1);
-                shifted = std::make_unique<Polygon>(*robot, Transform(-pivot));
-                shape = shifted.get();
-                pose.position = Mul(pose.rotation, pivot);
-            }
-            Hit best{std::numeric_limits<Scalar>::infinity(), {}, {}};
-            for (const auto& b : obstacles) {
-                GJKResult gjk;
-                bool contact = GJK(shape, pose, b.get(), world, &gjk);
-                if (!std::isfinite(gjk.distance))
-                    throw std::runtime_error("Non-finite GJK distance");
-                if (!contact && gjk.distance >= best.distance) continue;
-                Hit h = contact ? penetrating(*shape, pose, *b, gjk.simplex) : separated(gjk);
-                if (!std::isfinite(h.distance))
-                    throw std::runtime_error("Non-finite EPA distance");
-                if (h.distance < best.distance) best = h;
-            }
-            d(i) = best.distance;
-            g(i,0) = best.normal.x;
-            g(i,1) = best.normal.y;
-            g(i,2) = Cross(best.witness - origin, best.normal);
-            if (!std::isfinite(g(i,2)) || !(best.normal.Length2() > 0))
-                throw std::runtime_error("Invalid Muli witness or normal");
+            Scalar result[4];
+            const Vec2 witness = query_pose(q(i,0), q(i,1), q(i,2), result);
+            d(i) = result[0];
+            g(i,0) = result[1];
+            g(i,1) = result[2];
+            g(i,2) = result[3];
             if (witnesses) {
                 auto* p = witnesses->mutable_data(i);
-                p[0] = best.witness.x;
-                p[1] = best.witness.y;
+                p[0] = witness.x;
+                p[1] = witness.y;
             }
         }
         if (witnesses) return py::make_tuple(distances, gradients, *witnesses);
@@ -182,5 +214,8 @@ PYBIND11_MODULE(MODULE_NAME, m) {
              py::arg("obstacles").noconvert())
         .def(py::init<const Array&, const py::list&>(), py::arg("robot").noconvert(),
              py::arg("obstacles").noconvert())
+        .def_static("from_edges", &Scene::from_edges, py::arg("robot").noconvert(),
+                    py::arg("starts").noconvert(), py::arg("ends").noconvert())
+        .def("query_params", &Scene::query_params, py::arg("poses"))
         .def("query", &Scene::query, py::arg("poses").noconvert(), py::arg("return_witness") = false);
 }

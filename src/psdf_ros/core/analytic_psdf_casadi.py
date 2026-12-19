@@ -66,8 +66,14 @@ class AnalyticPSDFCasADi:
             pose_array = pose_array[None, :]
         elif pose_array.ndim != 2 or pose_array.shape[1] != 3:
             raise ValueError(f"expected pose shape (B, 3), got {pose_array.shape}")
-        if not np.issubdtype(pose_array.dtype, np.number):
-            raise TypeError("pose values must be numeric")
+        if pose_array.dtype.kind not in "iuf":
+            raise TypeError("pose values must be real numbers")
+        cpu_params = getattr(self.model, "cpu_params", None)
+        if cpu_params is not None:
+            # The CPU binding validates the input and output inside the same
+            # loop that writes the final FP64 acados rows.
+            params = cpu_params(pose_array)
+            return params[0] if single_pose else params
         pending = self.start_params(pose_array)
         if pending is not None:
             params = pending.finish()
@@ -75,19 +81,14 @@ class AnalyticPSDFCasADi:
         if not np.isfinite(pose_array).all():
             raise ValueError("pose values must be finite")
 
-        cpu_params = getattr(self.model, "cpu_params", None)
-        if cpu_params is not None:
-            # Native CPU scenes consume the entire NumPy nominal directly.
-            params_array = cpu_params(pose_array)
-        else:
-            pose_tensor = torch.as_tensor(pose_array, dtype=self.model.A.dtype, device=self.device)
-            phi, gradient = self.model(pose_tensor)
-            if phi.shape != (pose_tensor.shape[0],):
-                raise ValueError(f"model phi must have shape (B,), got {tuple(phi.shape)}")
-            if gradient.shape != (pose_tensor.shape[0], 3):
-                raise ValueError(f"model gradient must have shape (B, 3), got {tuple(gradient.shape)}")
-            params = torch.cat((pose_tensor, phi.unsqueeze(1), gradient), dim=1)
-            params_array = params.detach().cpu().numpy()
+        pose_tensor = torch.as_tensor(pose_array, dtype=self.model.A.dtype, device=self.device)
+        phi, gradient = self.model(pose_tensor)
+        if phi.shape != (pose_tensor.shape[0],):
+            raise ValueError(f"model phi must have shape (B,), got {tuple(phi.shape)}")
+        if gradient.shape != (pose_tensor.shape[0], 3):
+            raise ValueError(f"model gradient must have shape (B, 3), got {tuple(gradient.shape)}")
+        params = torch.cat((pose_tensor, phi.unsqueeze(1), gradient), dim=1)
+        params_array = params.detach().cpu().numpy()
         # Validate once after the transfer instead of synchronizing two scalars.
         if not np.isfinite(params_array).all():
             raise ValueError("model phi and gradient outputs must be finite")

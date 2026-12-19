@@ -10,6 +10,8 @@
 
 두 CPU 옵션은 `device` 설정에 관계없이 CPU에서 실행한다. 필요한 모듈이 없으면 노드 시작 시 오류를 낸다. 기존 `device: cpu`와 `psdf_backend: torch` 조합도 계속 사용할 수 있다. GPU 비교를 강제하려면 Scout의 `psdf_local_planner.yaml`에서 `psdf_backend: cuda`로 설정한다.
 
+[CPU 입력 처리 개선 전후 측정과 재현 방법](experiments/scout_k50_20261219/cpu_fairness/README.md)에서 검출 갱신, 거리·기울기 질의 및 solve 시간을 구분해 비교한다. 이전 빌드를 사용해 왔다면 새 C++ 바인딩을 사용할 수 있도록 아래 CPU 모듈 빌드를 다시 실행한다.
+
 ## 빌드
 
 저장소에서 사용하는 `ros-noetic` 컨테이너의 셸에서 아래 명령을 실행한다. 기본 워크스페이스와 acados가 이미 빌드되어 있다고 가정한다.

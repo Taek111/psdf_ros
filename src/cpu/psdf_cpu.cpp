@@ -6,6 +6,7 @@
 #include <limits>
 #include <span>
 #include <vector>
+#include "mpc_io.hpp"
 
 namespace py = pybind11;
 namespace {
@@ -187,26 +188,68 @@ template<class T> class Scene {
     std::vector<Polygon<T>> obstacles;
     size_t max_edges = 0;
 
+    explicit Scene(const Array<T>& vertices) {
+        if (vertices.ndim()!=2 || vertices.shape(1)!=2)
+            throw py::value_error("Expected robot (V,2)");
+        robot = polygon(vertices.data(), vertices.shape(0), true);
+    }
+
     void add_obstacle(const T* data, size_t size) {
         obstacles.push_back(polygon(data, size, false));
         max_edges = std::max(max_edges, size);
     }
+
+    // Per-call storage stays independent of B and M and is reused for every pose.
+    struct Scratch {
+        Polygon<T> local;
+        std::vector<T> gaps;
+        explicit Scratch(const Scene& scene)
+            : local(scene.max_edges), gaps(scene.robot.size()+scene.max_edges) {}
+    };
+
+    void query_pose(T x, T y, T yaw, T* result, Scratch& scratch) const {
+        auto& local = scratch.local;
+        auto& gaps = scratch.gaps;
+        Vec<T> origin{x,y};
+        T c = std::cos(yaw), s = std::sin(yaw);
+        auto rotate = [=](Vec<T> p) -> Vec<T> { return {c*p.x+s*p.y,c*p.y-s*p.x}; };
+        T minimum = inf<T>;
+        Gradient<T> sum;
+        size_t count = 0;
+        for (const auto& obstacle : obstacles) {
+            local.resize(obstacle.size());
+            for (size_t j=0; j<obstacle.size(); ++j) {
+                const auto& e = obstacle[j];
+                local[j] = {rotate(e.a-origin),rotate(e.n),e.length};
+            }
+            Nearest<T> nearest;
+            T gap = evaluate(robot,local,gaps.data(),nearest);
+            T value = gap > 0 ? std::sqrt(nearest.sq) : gap;
+            if (value > minimum) continue;
+            if (value < minimum) { minimum = value; sum = {}; count = 0; }
+            sum.add(gap > 0 && value > 0 ? nearest.gradient(value)
+                                         : contact<T>(robot,local,{gaps.data(),robot.size()+local.size()},gap));
+            ++count;
+        }
+        // Eqs. (4), (16). Only the translation derivative rotates to world coordinates.
+        auto mean = sum.mean(count);
+        result[0] = minimum;
+        result[1] = c*mean.xy.x - s*mean.xy.y;
+        result[2] = s*mean.xy.x + c*mean.xy.y;
+        result[3] = mean.yaw;
+    }
 public:
-    Scene(const Array<T>& vertices, const Array<T>& obs) {
-        if (vertices.ndim()!=2 || vertices.shape(1)!=2 || obs.ndim()!=3 ||
-            obs.shape(2)!=2 || obs.shape(0)==0)
-            throw py::value_error("Expected robot (V,2) and nonempty obstacles (M,E,2)");
-        robot = polygon(vertices.data(), vertices.shape(0), true);
+    Scene(const Array<T>& vertices, const Array<T>& obs) : Scene(vertices) {
+        if (obs.ndim()!=3 || obs.shape(2)!=2 || obs.shape(0)==0)
+            throw py::value_error("Expected nonempty obstacles (M,E,2)");
         obstacles.reserve(obs.shape(0));
         for (py::ssize_t i=0; i<obs.shape(0); ++i)
             add_obstacle(obs.data(i), obs.shape(1));
     }
 
     // Keep all polygon sizes in one reduction so ties across sizes are averaged.
-    Scene(const Array<T>& vertices, const py::list& obs) {
-        if (vertices.ndim()!=2 || vertices.shape(1)!=2 || obs.empty())
-            throw py::value_error("Expected robot (V,2) and a nonempty polygon list");
-        robot = polygon(vertices.data(), vertices.shape(0), true);
+    Scene(const Array<T>& vertices, const py::list& obs) : Scene(vertices) {
+        if (obs.empty()) throw py::value_error("Expected a nonempty polygon list");
         obstacles.reserve(obs.size());
         for (auto item : obs) {
             if (!Array<T>::check_(item))
@@ -218,45 +261,40 @@ public:
         }
     }
 
+    static Scene from_edges(const Array<T>& vertices, const Array<T>& starts, const Array<T>& ends) {
+        Scene scene(vertices);
+        if (starts.ndim()!=3 || !starts.shape(0))
+            throw py::value_error("Expected nonempty (K,E,2) obstacle edges");
+        scene.obstacles.reserve(starts.shape(0));
+        mpc_io::for_each_polygon(starts, ends, [&](const T* data, size_t edges) {
+            scene.add_obstacle(data, edges);
+        });
+        return scene;
+    }
+
+    py::array_t<double> query_params(const mpc_io::Poses& poses) const {
+        Scratch scratch(*this);
+        return mpc_io::query_params<T, false>(poses, [&](T x, T y, T yaw, T* result) {
+            query_pose(x, y, yaw, result, scratch);
+        });
+    }
+
     py::tuple query(const Array<T>& poses) const {
         if (poses.ndim()!=2 || poses.shape(1)!=3) throw py::value_error("Expected poses (B,3)");
         auto q = poses.template unchecked<2>();
         Array<T> distances(q.shape(0)), gradients({q.shape(0),py::ssize_t(3)});
         auto d = distances.template mutable_unchecked<1>();
         auto g = gradients.template mutable_unchecked<2>();
-        // One reusable local polygon and one gap per edge, independent of B and M.
-        Polygon<T> local(max_edges);
-        std::vector<T> gaps(robot.size()+max_edges);
+        Scratch scratch(*this);
         for (py::ssize_t k=0; k<q.shape(0); ++k) {
-            Vec<T> origin{q(k,0),q(k,1)};
-            if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(q(k,2)))
+            if (!std::isfinite(q(k,0)) || !std::isfinite(q(k,1)) || !std::isfinite(q(k,2)))
                 throw py::value_error("Expected finite poses");
-            T c = std::cos(q(k,2)), s = std::sin(q(k,2));
-            auto rotate = [=](Vec<T> p) -> Vec<T> { return {c*p.x+s*p.y,c*p.y-s*p.x}; };
-            T minimum = inf<T>;
-            Gradient<T> sum;
-            size_t count = 0;
-            for (const auto& obstacle : obstacles) {
-                local.resize(obstacle.size());
-                for (size_t j=0; j<obstacle.size(); ++j) {
-                    const auto& e = obstacle[j];
-                    local[j] = {rotate(e.a-origin),rotate(e.n),e.length};
-                }
-                Nearest<T> nearest;
-                T gap = evaluate(robot,local,gaps.data(),nearest);
-                T value = gap > 0 ? std::sqrt(nearest.sq) : gap;
-                if (value > minimum) continue;
-                if (value < minimum) { minimum = value; sum = {}; count = 0; }
-                sum.add(gap > 0 && value > 0 ? nearest.gradient(value)
-                                             : contact<T>(robot,local,{gaps.data(),robot.size()+local.size()},gap));
-                ++count;
-            }
-            // Eqs. (4), (16). Only the translation derivative rotates to world coordinates.
-            auto mean = sum.mean(count);
-            d(k) = minimum;
-            g(k,0) = c*mean.xy.x - s*mean.xy.y;
-            g(k,1) = s*mean.xy.x + c*mean.xy.y;
-            g(k,2) = mean.yaw;
+            T result[4];
+            query_pose(q(k,0), q(k,1), q(k,2), result, scratch);
+            d(k) = result[0];
+            g(k,0) = result[1];
+            g(k,1) = result[2];
+            g(k,2) = result[3];
         }
         return py::make_tuple(distances,gradients);
     }
@@ -268,6 +306,9 @@ template<class T> void bind(py::module_& m, const char* name) {
              py::arg("robot").noconvert(),py::arg("obstacles").noconvert())
         .def(py::init<const Array<T>&,const py::list&>(),
              py::arg("robot").noconvert(),py::arg("obstacles").noconvert())
+        .def_static("from_edges",&Scene<T>::from_edges,py::arg("robot").noconvert(),
+                    py::arg("starts").noconvert(),py::arg("ends").noconvert())
+        .def("query_params",&Scene<T>::query_params,py::arg("poses"))
         .def("query",&Scene<T>::query,py::arg("poses").noconvert());
 }
 }  // namespace

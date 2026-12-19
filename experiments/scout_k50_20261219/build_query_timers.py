@@ -43,6 +43,7 @@ def main():
     src, build, output = (scratch / name for name in ("src", "build", "output"))
     src.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CPU / "CMakeLists.txt", src / "CMakeLists.txt")
+    shutil.copyfile(CPU / "mpc_io.hpp", src / "mpc_io.hpp")
     for name in ("psdf_cpu.cpp", "gjk_muli.cpp"):
         (src / name).write_text(instrument(name))
     subprocess.run(["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",

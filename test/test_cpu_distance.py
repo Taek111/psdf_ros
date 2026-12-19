@@ -34,10 +34,9 @@ class CpuDistanceTests(unittest.TestCase):
                 bridge = AnalyticPSDFCasADi(model)
                 with patch.object(model, "_scene", wraps=model._scene) as scene:
                     params = bridge.get_params(poses[::-1])[::-1]
-                    scene.query.assert_called_once()
-                    batch = scene.query.call_args.args[0]
-                    self.assertEqual(batch.dtype, np.float32)
-                    self.assertTrue(batch.flags.c_contiguous)
+                    scene.query_params.assert_called_once()
+                    scene.query.assert_not_called()
+                    self.assertTrue(np.shares_memory(scene.query_params.call_args.args[0], poses))
                 self.assertEqual(params.shape, (3, 7))
                 expected_pose = poses.astype(np.float32) if backend == "psdf_cpu" else poses
                 np.testing.assert_array_equal(params[:, :3], expected_pose)
@@ -47,6 +46,55 @@ class CpuDistanceTests(unittest.TestCase):
                 np.testing.assert_allclose(params[:2, 4:], [[-1., 0., yaw_grad]] * 2, atol=5e-7)
                 params[0, 3] = -1.
                 self.assertGreater(bridge.get_params(poses[0])[3], 0.)
+
+    def test_batched_endpoints_match_original_query_and_refresh_every_frame(self):
+        poses = np.random.default_rng(256).uniform(-.5, .5, (16, 3))
+        poses[0] = 0.
+        for backend in CPU_BACKENDS:
+            with self.subTest(backend=backend):
+                model = CpuDistanceWrapper(SQUARE, 50, 4, backend)
+                bridge = AnalyticPSDFCasADi(model)
+                for count in (50, 1, 30, 50):
+                    ccw = np.stack([SQUARE + [2. + (count-i)*.07, .2] for i in range(count)]).astype("f")
+                    starts = ccw.copy()
+                    starts[::2] = starts[::2, ::-1]
+                    ends = np.roll(starts, -1, axis=1)
+                    reference = model._scene_type(model._robot, list(ccw))
+                    d, g = reference.query(poses.astype("f"))
+                    expected = np.column_stack((poses.astype("f") if backend == "psdf_cpu" else poses, d, g))
+                    for a, b in ((starts, ends), (list(torch.from_numpy(starts)), list(torch.from_numpy(ends)))):
+                        with patch("psdf_ros.core.cpu_distance._polygon", side_effect=AssertionError):
+                            model.update_edge_clusters(a, b)
+                        actual = bridge.get_params(poses)
+                        self.assertEqual(actual.dtype, np.float64)
+                        self.assertTrue(actual.flags.c_contiguous)
+                        self.assertEqual(actual.tobytes(), expected.astype(float).tobytes())
+                for value in (np.nan, np.inf, 1e100):
+                    bad = poses.copy()
+                    bad[-1, -1] = value
+                    with self.assertRaisesRegex(ValueError, "finite"):
+                        bridge.get_params(bad)
+
+    def test_packed_updates_validate_each_polygon_before_reuse(self):
+        starts = np.stack((SQUARE + [2., 0.], SQUARE + [4., 0.])).astype("f")
+        ends = np.roll(starts, -1, axis=1)
+        for backend in CPU_BACKENDS:
+            with self.subTest(backend=backend):
+                model = CpuDistanceWrapper(SQUARE, 2, 4, backend)
+                model.update_edge_clusters(starts, ends)
+                for value in (99., np.nan):
+                    invalid = ends.copy()
+                    invalid[-1, -1, 0] = value
+                    with self.assertRaises(ValueError):
+                        model.update_edge_clusters(starts, invalid)
+                    with self.assertRaisesRegex(RuntimeError, "Invalid obstacle"):
+                        model.cpu_params(np.zeros((1, 3)))
+                    model.update_edge_clusters(starts[1:], ends[1:])
+                    self.assertEqual(model.cpu_params(np.zeros((1, 3)))[0, 3], 3.)
+                for a, b in ((starts, ends[:, :-1]), (starts[:, :2], ends[:, :2]),
+                             (np.tile(starts, (1, 2, 1)), np.tile(ends, (1, 2, 1)))):
+                    with self.assertRaises(ValueError):
+                        model.update_edge_clusters(a, b)
 
     def test_tie_policy_replacement_and_invalid_update_recovery(self):
         triangle = np.array([[1.5, -1.], [3., 0.], [1.5, 1.]])

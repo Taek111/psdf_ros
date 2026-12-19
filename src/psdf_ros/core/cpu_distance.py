@@ -1,6 +1,7 @@
 """Native FP32 distance queries for the two CPU MPC baselines."""
 
 import numpy as np
+import torch
 
 
 CPU_BACKENDS = ("psdf_cpu", "gjk_epa_cpu")
@@ -40,6 +41,24 @@ def _polygon(starts, ends, max_edges):
     return np.ascontiguousarray(vertices)
 
 
+def _packed_edges(starts, ends):
+    """Batch the same uniform CPU endpoints as the CUDA backend."""
+    if isinstance(starts, (torch.Tensor, np.ndarray)) and isinstance(ends, (torch.Tensor, np.ndarray)):
+        return (np.ascontiguousarray(starts, dtype=np.float32),
+                np.ascontiguousarray(ends, dtype=np.float32))
+    if isinstance(starts[0], (torch.Tensor, np.ndarray)) and isinstance(ends[0], type(starts[0])):
+        shape = starts[0].shape
+        if any(a.shape != shape for a in starts) or any(b.shape != shape for b in ends):
+            return None
+        if isinstance(starts[0], np.ndarray):
+            return np.asarray(starts, dtype=np.float32), np.asarray(ends, dtype=np.float32)
+        # Stack once per endpoint array. NumPy shares the resulting CPU
+        # storage, so no per-polygon Python/NumPy conversion is needed.
+        return (torch.stack(starts).to(dtype=torch.float32).numpy(),
+                torch.stack(ends).to(dtype=torch.float32).numpy())
+    return None
+
+
 class CpuDistanceWrapper:
     """Rebuild the native scene on obstacle updates and query once per horizon."""
 
@@ -60,23 +79,35 @@ class CpuDistanceWrapper:
         self._valid = False
         if len(clusters_A) != len(clusters_B) or len(clusters_A) > self.K_max:
             raise ValueError("Mismatched edge clusters or max_clusters exceeded")
-        polygons = [_polygon(a, b, self.E_max) for a, b in zip(clusters_A, clusters_B)]
-        self._scene = self._scene_type(self._robot, polygons) if polygons else None
-        self.active_clusters = len(polygons)
+        count = len(clusters_A)
+        packed = _packed_edges(clusters_A, clusters_B) if count else None
+        if not count:
+            self._scene = None
+        elif packed is not None:
+            starts, ends = packed
+            if starts.ndim != 3 or starts.shape[1] > self.E_max:
+                raise ValueError(f"Expected polygons with 3..{self.E_max} edges")
+            self._scene = self._scene_type.from_edges(self._robot, starts, ends)
+        else:
+            # Mixed-size geometry keeps its original reduction and tie order.
+            polygons = [_polygon(a, b, self.E_max) for a, b in zip(clusters_A, clusters_B)]
+            self._scene = self._scene_type(self._robot, polygons)
+        self.active_clusters = count
         self._valid = True
 
     def cpu_params(self, poses):
         """Pack [nominal pose, signed distance, world pose gradient] for acados."""
         if not self._valid:
             raise RuntimeError("Invalid obstacle update, waiting for a valid set of polygons")
+        if self._scene is not None:
+            return self._scene.query_params(poses)
         rows = np.ascontiguousarray(poses, dtype=np.float32)
+        if not np.isfinite(rows).all():
+            raise ValueError("pose values must be finite in model precision")
         params = np.empty((len(rows), 7), dtype=float)
         # Match psdf_mpc: PSDF linearizes at the FP32 query pose, while Muli
         # preserves the original double-precision nominal in the affine model.
         params[:, :3] = rows if self.backend == "psdf_cpu" else poses
-        if self._scene is None:
-            params[:, 3] = 1000.0
-            params[:, 4:] = 0.0
-        else:
-            params[:, 3], params[:, 4:] = self._scene.query(rows)
+        params[:, 3] = 1000.0
+        params[:, 4:] = 0.0
         return params

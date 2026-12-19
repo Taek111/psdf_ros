@@ -1,5 +1,7 @@
 # Scout PSDF-MPC의 장애물 수와 연산 시간 · 2026-12-19 실험 기록
 
+[CPU 입력 처리 개선 후의 세 백엔드 비교](cpu_fairness/README.md)에서 현재 구현의 측정 결과를 확인할 수 있다. 아래 과거 CPU 측정에는 다각형별 변환과 별도 결과 배열 생성 비용이 포함되어 있다.
+
 **현재 GPU MPC는 `psdf_backend: cuda`에서 C++ CUDA Graph와 mapped pinned memory를 사용한다.** GPU 호출 방식을 따로 선택할 필요가 없다. 이 방식의 측정치는 [후속 실험](DISPATCH.md)의 **C++ · mapped** 행에서 확인할 수 있다. [현재 코드로 측정하는 방법](#현재-코드로-새로-측정하기)은 문서 끝에 정리했다.
 
 **아래 1~5절은 C++ 호출 도입 전의 기록이다.** 표와 그림의 ‘GPU 기본’은 PyTorch에서 CUDA Graph를 호출하고 pinned 버퍼를 복사한 방식이며, ‘GPU mapped’는 같은 PyTorch 호출에서 자세와 결과 버퍼를 GPU가 직접 읽고 쓴 방식이다. 두 방식 모두 현재 GPU MPC에서 선택할 수 없다. [주행 로그](raw/)의 YAML도 당시 설정을 기록한 자료다.
