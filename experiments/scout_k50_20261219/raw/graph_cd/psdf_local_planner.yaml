@@ -1,0 +1,30 @@
+horizon: 15
+dt: 0.1
+trust_region_stages: 5
+ref_ds: 0.03
+Q:
+- 10.0
+- 10.0
+- 1.0
+R:
+- 1.0
+- 0.05
+terminal_weight: 1.0
+d_safe: 0.002
+vmax: 0.6
+vmin: -0.4
+omegamax: 2.0
+omegamin: -2.0
+psdf_backend: cuda
+batch_solver_updates: true
+batch_cuda_edges: true
+cuda_mapped: false
+max_clusters: 50
+max_edges_per_cluster: 4
+obstacle_topic: /detected_edges
+line_segment_topic: /line_segments
+robot_base: base_link
+global_frame: odom
+debug: false
+service_timeout: 2.0
+emergency_stop_on_fail: true

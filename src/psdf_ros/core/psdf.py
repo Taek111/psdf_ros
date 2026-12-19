@@ -30,21 +30,12 @@ class PSDF(PSDFTorch):
     def _cuda_params(self, A, B, mask, poses):
         if self.backend == "torch":
             return None
-        if psdf_cuda.supports_cuda(self.V, A, poses):
+        if psdf_cuda.supports_cuda(self.V, A, poses.size(0)):
             return psdf_cuda.evaluate(self, A, B, mask, poses, required=self.backend == "cuda")
         if self.backend == "cuda":
             raise ValueError("PSDF backend='cuda' requires nonempty CUDA FP32/FP64 inputs, "
                              "four footprint vertices, 1–16 edge slots and autocast disabled.")
         return None
-
-    @torch.no_grad()
-    def mpc_params(self, A: Tensor, B: Tensor, mask: Tensor, poses: Tensor) -> Tensor:
-        """The fused kernel already writes the contiguous acados parameter layout."""
-        params = self._cuda_params(A, B, mask, poses)
-        if params is not None:
-            return params
-        distance, gradient = super().forward(A, B, mask, poses)
-        return torch.cat((poses, distance[:, None], gradient), dim=1)
 
     @torch.no_grad()
     def forward(self, A: Tensor, B: Tensor, mask: Tensor, poses: Tensor, *,

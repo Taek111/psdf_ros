@@ -1,7 +1,7 @@
 """Regression tests for the acados RTI bounds and PSDF safety rows."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -11,6 +11,30 @@ from psdf_ros.core.utils import AckermannSystem, DifferentialDriveSystem, State
 
 
 class PSDFOptimizerTests(unittest.TestCase):
+    def test_query_latency_ends_when_cpu_receives_result(self):
+        # Only a pending query overlaps bounds updates. A synchronous CPU
+        # query does not start until those updates are complete.
+        opt = PSDFOptimizer()
+        opt.psdf_model = Mock()
+        params = np.zeros((16, 7))
+        pending = Mock()
+        with patch("psdf_ros.core.psdf_optimizer.time") as clock:
+            def bounds(_):
+                clock.perf_counter.return_value = 3.
+
+            def received(*args, **kwargs):
+                clock.perf_counter.return_value = 5.
+                return params
+
+            opt._update_state_bounds = bounds
+            opt.psdf_model.get_params.side_effect = received
+            pending.finish.side_effect = received
+            for handle, elapsed in ((pending, 5.), (None, 2.)):
+                opt.psdf_model.start_params.return_value = handle
+                clock.perf_counter.return_value = 0.
+                self.assertIs(opt._query_and_update_bounds(params[:, :3]), params)
+                self.assertEqual(opt.last_query_sec, elapsed)
+
     def make_optimizer(self, horizon=3, stages=1, ackermann=False, soft=False, device="cpu"):
         cfg = PSDFOptimizerConfig()
         cfg.device = device

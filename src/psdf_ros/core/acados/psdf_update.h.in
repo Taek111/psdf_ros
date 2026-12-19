@@ -1,0 +1,9 @@
+#pragma once
+
+#include "acados_solver_@MODEL@.h"
+
+typedef @MODEL@_solver_capsule PsdfCapsule;
+
+int custom_update_init_function(PsdfCapsule *capsule);
+int custom_update_function(PsdfCapsule *capsule, double *data, int data_len);
+int custom_update_terminate_function(PsdfCapsule *capsule);

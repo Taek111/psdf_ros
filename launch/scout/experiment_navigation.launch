@@ -12,6 +12,8 @@
   <arg name="use_rviz" default="true" />
   <arg name="publish_odom_tf" default="true" />
   <arg name="autorun" default="false" />
+  <!-- Optional YAML list for autorun. Manual navigation uses planner instead. -->
+  <arg name="planners" default="" />
   <arg name="trials" default="0" />
   <arg name="output_dir" default="$(find psdf_ros)/experiments" />
   <arg name="controller_only" default="false" />
@@ -32,6 +34,7 @@
     <node if="$(arg autorun)" name="experiment_runner" pkg="psdf_ros"
           type="experiment_runner.py" output="screen" clear_params="true">
       <param name="experiment_config" value="$(arg config_dir)/experiment_tasks.yaml" />
+      <rosparam if="$(eval arg('planners') != '')" param="planners" subst_value="true">$(arg planners)</rosparam>
       <param name="trials" value="$(arg trials)" type="int" />
       <param name="odom_topic" value="$(arg odom_topic)" />
       <param name="use_amcl" value="false" />
@@ -41,11 +44,13 @@
 
   <group unless="$(arg autorun)">
     <arg name="controller_plugin" value="$(eval 'teb_local_planner/TebLocalPlannerROS' if arg('planner') == 'teb' else 'psdf_ros/PSDFLocalPlanner')" />
-    <group if="$(eval arg('planner') == 'psdf')">
+    <group if="$(eval arg('planner') in ['psdf', 'psdf_cpu', 'gjk_epa_cpu'])">
       <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="$(arg node_output)" clear_params="true">
         <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" />
+        <param unless="$(eval arg('planner') == 'psdf')" name="psdf_backend" value="$(arg planner)" type="str" />
         <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml" />
         <param name="solver_timing_topic" value="/experiment/solver_stats" />
+        <param name="solver_timing_planner" value="$(arg planner)" type="str" />
         <param name="solver_timing_run_id" value="$(arg run_id)" type="str" />
         <param name="solve_times_csv" value="" type="str" />
       </node>

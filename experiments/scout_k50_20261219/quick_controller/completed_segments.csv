@@ -1,0 +1,4 @@
+method,mean_query_ms,mean_computation_time_ms,p95_computation_time_ms,deadline_miss_pct,computation_budget_ms,over_budget,max_computation_time_ms,controller_calls,query_calls,solver_failures,mean_clusters,max_clusters,reached,attempts
+GJK-EPA-MPC (CPU),0.042553,2.239389,3.630652,0.0,100.0,0,31.298071,282,282,0,5.362,8,2,2
+PSDF-MPC (CPU),0.038051,2.225027,3.099142,0.0,100.0,0,46.490263,281,281,0,5.434,8,2,2
+PSDF-MPC (GPU),0.184877,2.450953,3.607984,0.0,100.0,0,4.866039,291,291,3,5.302,8,2,2

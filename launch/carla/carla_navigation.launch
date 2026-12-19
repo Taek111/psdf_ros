@@ -5,6 +5,7 @@
     <!-- Arguments -->
     <arg name="robot_namespace" default="ego_vehicle"/>
     <arg name="config_dir" default="$(find psdf_ros)/config/carla" />
+    <arg name="psdf_backend" default="" />
     <arg name="use_rviz" default="true" />
     <arg name="use_move_base" default="true" />
 
@@ -20,6 +21,7 @@
     <node name="psdf_ros_node" pkg="psdf_ros" type="psdf_ros_node.py" output="screen">
       <!-- Load planner params into node private namespace (~) -->
       <rosparam file="$(arg config_dir)/psdf_local_planner.yaml" command="load" />
+      <param if="$(eval arg('psdf_backend') != '')" name="psdf_backend" value="$(arg psdf_backend)" type="str" />
       <param name="optimizer_config_file" value="$(arg config_dir)/psdf_local_planner.yaml" />
       <!-- robot_footprint path is used by node to read actual YAML -->
       <param name="footprint" value="$(arg config_dir)/robot_footprint.yaml" />

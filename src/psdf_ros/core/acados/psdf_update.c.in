@@ -1,0 +1,45 @@
+// Both ROS vehicle models track three pose coordinates and two zero inputs.
+#include "psdf_update.h"
+#include <math.h>
+
+int custom_update_init_function(PsdfCapsule *capsule) { return 0; }
+int custom_update_terminate_function(PsdfCapsule *capsule) { return 0; }
+
+int custom_update_function(PsdfCapsule *capsule, double *data, int data_len)
+{
+    ocp_nlp_config *config = capsule->nlp_config;
+    ocp_nlp_dims *dims = capsule->nlp_dims;
+    ocp_nlp_in *in = capsule->nlp_in;
+    ocp_nlp_out *out = capsule->nlp_out;
+    const int N = dims->N, stages = @TRUST_STAGES@;
+    if (data_len != 1 + 3 * (N + 3 + stages) || stages > N ||
+        dims->nx[0] != 3 || dims->nu[0] != 2)
+        return 1;
+    for (int i = 1; i < data_len; ++i)
+        if (!isfinite(data[i])) return 1;
+
+    double *x0 = data + 1;
+    double *width = x0 + 3;
+    double *ref = width + 3;
+    double *nominal = ref + 3 * (N + 1);
+    for (int k = 0; k < N; ++k) {
+        double yref[5] = {ref[3*k], ref[3*k+1], ref[3*k+2], 0., 0.};
+        if (ocp_nlp_cost_model_set(config, dims, in, k, "yref", yref)) return 1;
+    }
+    if (ocp_nlp_cost_model_set(config, dims, in, N, "yref", ref + 3*N) ||
+        ocp_nlp_constraints_model_set(config, dims, in, out, 0, "lbx", x0) ||
+        ocp_nlp_constraints_model_set(config, dims, in, out, 0, "ubx", x0))
+        return 1;
+    for (int k = 1; k <= stages; ++k, nominal += 3) {
+        double lower[3], upper[3];
+        for (int j = 0; j < 3; ++j) {
+            lower[j] = nominal[j] - width[j];
+            upper[j] = nominal[j] + width[j];
+        }
+        if (ocp_nlp_constraints_model_set(config, dims, in, out, k, "lbx", lower) ||
+            ocp_nlp_constraints_model_set(config, dims, in, out, k, "ubx", upper))
+            return 1;
+    }
+    data[0] = 0.;
+    return 0;
+}

@@ -83,3 +83,16 @@ def line_segments_to_edgeclusters(
         ec_msg.clusters.append(cl)
 
     return ec_msg
+
+
+def edgeclusters_to_tensors(msg: EdgeClusters, max_clusters: int, max_edges_per_cluster: int):
+    """Build the CPU endpoint arrays consumed by all three MPC backends."""
+    import torch
+
+    starts, ends = [], []
+    for cluster in msg.clusters[:max_clusters]:
+        segments = cluster.segments[:max_edges_per_cluster]
+        if segments:
+            starts.append(torch.tensor([[s.x1, s.y1] for s in segments], dtype=torch.float32))
+            ends.append(torch.tensor([[s.x2, s.y2] for s in segments], dtype=torch.float32))
+    return starts, ends

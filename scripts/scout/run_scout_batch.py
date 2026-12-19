@@ -10,6 +10,8 @@ import time
 import roslaunch
 import yaml
 
+from psdf_ros.core.experiment import PSDF_SERVICE_PLANNERS
+
 
 class LaunchListener(roslaunch.pmon.ProcessListener):
     stopped = None
@@ -44,15 +46,26 @@ def wait_for_results(parent, listener, batch, expected_attempts):
         time.sleep(1)
 
 
-def main(batch, trials):
+def main(batch, trials, compare_cpu=False, config_dir=None):
     root = Path(__file__).resolve().parents[2]
-    config = yaml.safe_load((root / "config/scout/experiment_tasks.yaml").read_text())
+    config_dir = config_dir.resolve() if config_dir else root / "config/scout"
+    config = yaml.safe_load((config_dir / "experiment_tasks.yaml").read_text())
     segments = [(t["start"], t["goal"]) for t in config["tasks"]]
-    if config["planners"] != ["psdf"] or segments != [("A", "B"), ("B", "C"), ("C", "D")]:
-        raise SystemExit("Expected Scout PSDF only, A→B, B→C, C→D")
+    if segments != [("A", "B"), ("B", "C"), ("C", "D")]:
+        raise SystemExit("Expected Scout segments A→B, B→C, C→D")
+    if not compare_cpu and config["planners"] != ["psdf"]:
+        raise SystemExit("The default Scout batch expects planners: [psdf]")
     if trials == 20 and any(t["trials"] != 20 for t in config["tasks"]):
         raise SystemExit("The full Scout batch expects 20 trials per segment in the YAML")
+    navigation_args = ["autorun:=true", "use_rviz:=false", f"trials:={trials}", f"output_dir:={batch}",
+                       f"config_dir:={config_dir}"]
     expected_attempts = len(segments) * trials
+    if compare_cpu:
+        params = yaml.safe_load((config_dir / "psdf_local_planner.yaml").read_text())
+        if params.get("psdf_backend", "auto") not in ("auto", "cuda", "torch"):
+            raise SystemExit("Set psdf_backend to auto, cuda or torch for the reference PSDF run")
+        navigation_args.append("planners:=" + json.dumps(PSDF_SERVICE_PLANNERS))
+        expected_attempts *= len(PSDF_SERVICE_PLANNERS)
     if not batch.is_dir() or any(batch.glob("*/events.jsonl")) or (batch / "cancel").exists():
         raise SystemExit("Expected a fresh shared Scout batch directory")
 
@@ -67,8 +80,7 @@ def main(batch, trials):
     launch_dir = root / "launch/scout"
     files = [
         (str(launch_dir / "scout_gazebo.launch"), []),
-        (str(launch_dir / "experiment_navigation.launch"),
-         ["autorun:=true", "use_rviz:=false", f"trials:={trials}", f"output_dir:={batch}"]),
+        (str(launch_dir / "experiment_navigation.launch"), navigation_args),
     ]
     run_id = roslaunch.rlutil.get_or_generate_uuid(None, False)
     roslaunch.configure_logging(run_id)
@@ -87,6 +99,9 @@ def main(batch, trials):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch", type=Path)
-    parser.add_argument("--trials", type=int, choices=(1, 20), default=20)
+    parser.add_argument("--trials", type=int, choices=range(1, 21), default=20)
+    parser.add_argument("--config-dir", type=Path, help="Use an isolated copy of the Scout configuration")
+    parser.add_argument("--compare-cpu", action="store_true",
+                        help="Run PSDF, native CPU PSDF and CPU GJK/EPA on each segment")
     args = parser.parse_args()
-    main(args.batch, args.trials)
+    main(args.batch, args.trials, args.compare_cpu, args.config_dir)

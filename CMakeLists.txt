@@ -18,6 +18,27 @@ catkin_package(
     angles costmap_2d geometry_msgs nav_core nav_msgs pluginlib roscpp std_msgs tf2 tf2_geometry_msgs tf2_ros
 )
 
+# Optional native CPU baselines. The default catkin build stays offline and
+# Noetic's other packages can keep using GCC 9. Only these modules need C++20.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 10)
+  find_program(PSDF_CPU_CXX NAMES g++-10 g++-11 g++-12 g++-13 g++-14)
+else()
+  set(PSDF_CPU_CXX "${CMAKE_CXX_COMPILER}" CACHE FILEPATH "C++20 compiler for PSDF CPU backends")
+endif()
+set(PSDF_MULI_SOURCE_DIR "" CACHE PATH "Use a local Muli checkout instead of downloading it")
+set(cpu_build_dir "${CMAKE_CURRENT_BINARY_DIR}/cpu")
+set(cpu_module_dir "${CATKIN_DEVEL_PREFIX}/${CATKIN_PACKAGE_PYTHON_DESTINATION}")
+add_custom_target(psdf_cpu_backends
+  COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/src/cpu" -B "${cpu_build_dir}"
+          "-DCMAKE_CXX_COMPILER=${PSDF_CPU_CXX}" "-DPython3_EXECUTABLE=${PYTHON_EXECUTABLE}"
+          "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${cpu_module_dir}" -DCMAKE_BUILD_TYPE=Release
+          "-DFETCHCONTENT_SOURCE_DIR_MULI=${PSDF_MULI_SOURCE_DIR}"
+  COMMAND "${CMAKE_COMMAND}" --build "${cpu_build_dir}" --parallel 2
+  VERBATIM)
+install(DIRECTORY "${cpu_module_dir}/" DESTINATION ${CATKIN_PACKAGE_PYTHON_DESTINATION}
+        OPTIONAL FILES_MATCHING PATTERN "_psdf_cpu*.so" PATTERN "_gjk_muli32*.so")
+install(FILES CPU_BASELINES.md src/cpu/MULI_LICENSE.txt DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
+
 add_library(psdf_ros_local_planner SHARED src/psdf_local_planner.cpp src/timed_local_planner.cpp)
 target_include_directories(psdf_ros_local_planner PRIVATE include ${catkin_INCLUDE_DIRS})
 add_dependencies(psdf_ros_local_planner ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})

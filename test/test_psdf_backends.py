@@ -81,7 +81,7 @@ class PSDFBackendTests(unittest.TestCase):
         torch.testing.assert_close(tuple(t.cpu() for t in actual), reference(POSES))
 
     @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
-    def test_default_fusion_and_mpc_graph_replay(self):
+    def test_default_fusion_and_tensor_graph_replay(self):
         # Exercise both tile widths and an oversized ROS allocation. A fallback
         # would hide JIT or dispatch failures in a simple numerical comparison.
         for dtype, capacity in [(torch.float32, 4), (torch.float64, 64)]:
@@ -123,7 +123,7 @@ class PSDFBackendTests(unittest.TestCase):
                 ends = starts.roll(-1, 1)
                 wrapper.update_edge_clusters(starts, ends)
                 # No tensor evaluation, recapture or Python packing during replay.
-                with patch.object(wrapper.psdf, "mpc_params", side_effect=AssertionError), \
+                with patch.object(wrapper.psdf, "forward", side_effect=AssertionError), \
                         patch.object(wrapper, "forward", side_effect=AssertionError):
                     first = bridge.get_params(poses)
                     wrapper.update_edge_clusters(starts[:1], ends[:1])

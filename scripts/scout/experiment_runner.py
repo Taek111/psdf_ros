@@ -6,6 +6,7 @@ import datetime
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -28,7 +29,8 @@ from std_srvs.srv import Trigger, TriggerResponse
 from tf.transformations import euler_from_quaternion, quaternion_from_euler
 
 from psdf_ros.core.experiment import (
-    ProgressWindow, controller_metrics, describe, perturb_initial_pose, summarize, validate_config,
+    PSDF_SERVICE_PLANNERS, ProgressWindow, controller_metrics, describe,
+    perturb_initial_pose, summarize, validate_config,
 )
 from psdf_ros.core.experiment_reset import ExperimentReset
 from psdf_ros.msg import ControllerTiming
@@ -41,6 +43,8 @@ class ExperimentRunner:
         self.config_path = rospy.get_param("~experiment_config")
         with open(self.config_path, encoding="utf-8") as handle:
             config = yaml.safe_load(handle)
+        if rospy.has_param("~planners"):
+            config["planners"] = rospy.get_param("~planners")
         if rospy.has_param("~initial_pose_stddev"):
             config["initial_pose_stddev"] = rospy.get_param("~initial_pose_stddev")
         self.config = validate_config(config, trials_override=rospy.get_param("~trials", 0))
@@ -248,6 +252,16 @@ class ExperimentRunner:
                     duration = float(values["duration_sec"])
                     if not math.isfinite(duration) or duration < 0:
                         raise ValueError("invalid solver duration")
+                    query_sec = None
+                    if "query_sec" in values:
+                        query_sec = float(values["query_sec"])
+                        if not math.isfinite(query_sec) or not 0 <= query_sec <= duration:
+                            raise ValueError("invalid query duration")
+                    active_clusters = None
+                    if "active_clusters" in values:
+                        active_clusters = int(values["active_clusters"])
+                        if active_clusters < 0:
+                            raise ValueError("invalid active cluster count")
                     if (self.active_planner == "teb"
                             and values.get("success_scope") != "computeVelocityCommands"):
                         raise ValueError("TEB timing instrumentation is outdated; rebuild teb_local_planner")
@@ -263,6 +277,7 @@ class ExperimentRunner:
                     "duration_sec": duration, "solver_success": success,
                     "scope": status.message,
                     "success_scope": values.get("success_scope", status.message),
+                    "active_clusters": active_clusters, "query_sec": query_sec,
                 })
 
     def finish_timing(self, end_stamp):
@@ -345,8 +360,10 @@ class ExperimentRunner:
         threading.Thread(target=wait_for_action, daemon=True).start()
         timeout = self.limits["startup_timeout_sec"]
         self.wait_until(ready.is_set, timeout, "move_base action server")
-        if planner != "teb":
-            rospy.wait_for_service("/psdf_mpc" if planner == "psdf" else "/rda_mpc", timeout=timeout)
+        if planner in PSDF_SERVICE_PLANNERS:
+            rospy.wait_for_service("/psdf_mpc", timeout=timeout)
+        elif planner == "rda":
+            rospy.wait_for_service("/rda_mpc", timeout=timeout)
         self.wait_until(lambda: self.timing_sub.get_num_connections() > 0, timeout,
                         "solver timing publisher (rebuild instrumented TEB if missing)")
         self.wait_until(lambda: self.controller_timing_sub.get_num_connections() > 0, timeout,
@@ -354,7 +371,7 @@ class ExperimentRunner:
         # Wait for fresh obstacle data after all planner subscribers are ready.
         now = time.monotonic()
         self.wait_until(lambda: self.scan_received > now, 10.0, "fresh laser scan")
-        if planner == "psdf":
+        if planner in PSDF_SERVICE_PLANNERS:
             self.wait_until(lambda: self.line_received > now, 10.0, "PSDF line segments")
         else:
             self.wait_until(lambda: self.obstacles_received[planner] > now, 10.0,
@@ -473,8 +490,11 @@ class ExperimentRunner:
 
     def run_trial(self, planner, task, trial):
         run_id = "{}_{}_{}_{:03d}".format(self.session, planner, task["name"], trial)
+        # A fixed seed pairs the reset errors across planners and separate runs.
+        seed = self.config.get("initial_pose_seed")
+        rng = random.Random(f"{seed}/{task['name']}/{trial}") if seed is not None else None
         initial_pose = perturb_initial_pose(self.config["poses"][task["start"]],
-                                            self.config["initial_pose_stddev"])
+                                            self.config["initial_pose_stddev"], rng)
         row = dict(run_id=run_id, planner=planner, task=task["name"], trial=trial,
                    start_pose=task["start"], goal_pose=task["goal"], result="error", reason="startup_failed",
                    initial_pose_x=initial_pose["x"], initial_pose_y=initial_pose["y"],

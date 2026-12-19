@@ -1,0 +1,38 @@
+# Parameters for PSDF-MPC local planner (unified from launch)
+horizon: 15
+dt: 0.1
+trust_region_stages: 5  # Future poses with state bounds and PSDF tightening
+# Target spacing [m] between reference points used by MPC
+ref_ds: 0.03
+
+# Costs
+Q: [10.0, 10.0, 1.0]
+R: [1.0, 0.05]
+terminal_weight: 1.0
+
+# Safety and limits
+d_safe: 0.002
+vmax: 0.6
+vmin: -0.4
+omegamax: 2.0
+omegamin: -2.0
+
+# Obstacle/PSDF parameters
+# auto prefers CUDA. CPU baselines use native C++ FP32 regardless of device.
+psdf_backend: cuda
+batch_solver_updates: true  # One acados call for all references and pose bounds.
+batch_cuda_edges: true     # Two contiguous uploads for uniform obstacle polygons.
+cuda_mapped: false         # Direct CUDA access to pinned horizon inputs and outputs.
+max_clusters: 50
+max_edges_per_cluster: 4
+obstacle_topic: "/detected_edges"
+line_segment_topic: "/line_segments"
+
+# Frames
+robot_base: "base_link"
+global_frame: "odom"
+
+# General
+debug: false  # Enable optimizer diagnostics (PSDF evaluation at most once per second).
+service_timeout: 2.0
+emergency_stop_on_fail: true

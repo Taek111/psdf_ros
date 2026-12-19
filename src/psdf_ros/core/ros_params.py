@@ -20,7 +20,7 @@ class PsdfRosParams:
     robot_base: str = "base_link"
     global_frame: str = "odom"
     d_safe: float = 0.2
-    max_clusters: int = 20
+    max_clusters: int = 50
     max_edges_per_cluster: int = 64
     emergency_stop_on_fail: bool = True
     optimizer_config_file: str = ""

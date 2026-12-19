@@ -1,5 +1,6 @@
 import os
 import time
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 
@@ -12,6 +13,7 @@ from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
 from acados_template.utils import ACADOS_INFTY
 
 from psdf_ros.core.analytic_psdf_casadi import AnalyticPSDFCasADi
+from psdf_ros.core.cpu_distance import CPU_BACKENDS, CpuDistanceWrapper
 from psdf_ros.core.psdf_wrapper import PSDFWrapper
 from psdf_ros.core.utils import polygon_to_edges
 
@@ -19,8 +21,9 @@ from psdf_ros.core.utils import polygon_to_edges
 class PSDFOptimizerConfig:
     def __init__(self):
         self.debug = False
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.psdf_backend = "auto"  # Prefer fused CUDA, with a witness PyTorch fallback.
+        self.device = None  # Resolve after backend selection, without probing CUDA on CPU runs.
+        self.psdf_backend = "auto"  # auto, cuda, torch, psdf_cpu or gjk_epa_cpu
+        self.batch_solver_updates = False  # Set references and state bounds in one acados call.
         self.horizon = 20
         self.trust_region_stages = 5  # first future poses with bounds and tightening
         self.mat_Q = np.diag([1.0, 1.0, 0.1])
@@ -66,7 +69,7 @@ class PSDFOptimizerConfig:
         self.detection_safety_margin = 0.05 # safety margin for obstacle caps [m]
         self.detection_frequency = 10.0     # obstacle detection frequency [Hz]
 
-        self.max_clusters = 20
+        self.max_clusters = 50
         self.max_edges_per_cluster = 4
 
     @staticmethod
@@ -87,13 +90,15 @@ class PSDFOptimizerConfig:
 
 
 class PSDFOptimizer:
-    """PSDF-based MPC solver wrapper built on acados."""
+    """Shared acados MPC with selectable PSDF or GJK/EPA collision queries."""
     def __init__(self, variables=None, costs=None, dynamics_opt=None):
         self.debug = False
         self._last_debug_log = None
         self.ocp = None
         self.solver = None
         self.solver_times = []
+        self.last_active_clusters = None
+        self.last_query_sec = None
         self.state = None
         self.reference_trajectory = None
         self.N = None
@@ -102,7 +107,7 @@ class PSDFOptimizer:
         self.variables = {}
         self.costs = {} if costs is None else costs
         self.dynamics_opt = dynamics_opt
-        self.psdf_wrapper = None  # PSDFWrapper instance
+        self.psdf_wrapper = None
         self.psdf_model = None
         # ROS subscribers and the service can run concurrently. Each linearization
         # must see a complete set of edges and masks from a single update.
@@ -119,6 +124,7 @@ class PSDFOptimizer:
         self.last_detection_time = 0.0
 
         self._codegen = None
+        self._batch_data = None
 
         # Store nominal input bounds for runtime scaling
         self._nominal_lbu = None
@@ -130,10 +136,13 @@ class PSDFOptimizer:
         """Release the solver before removing its private generated files."""
         self.ocp = None
         self.solver = None
+        self._batch_data = None
         if self._codegen is not None:
             self._codegen.cleanup()
             self._codegen = None
         self.solver_times = []
+        if isinstance(self.psdf_wrapper, PSDFWrapper):
+            self.psdf_wrapper._reset_cuda_graph()
         self.psdf_wrapper = None
         self.psdf_model = None
         self._is_initialized = False
@@ -154,6 +163,15 @@ class PSDFOptimizer:
         """Set the reference trajectory for the optimizer"""
         self.reference_trajectory = reference_trajectory
         if self.solver is not None and reference_trajectory is not None:
+            if self._batch_data is not None:
+                # Defer the solver write until the measured state and nominal are ready.
+                ref = np.asarray(reference_trajectory)
+                if ref.ndim != 2 or ref.shape[0] < self.N or ref.shape[1] != self.nx:
+                    raise ValueError(f"Expected at least {self.N} reference poses of size {self.nx}")
+                rows = self._batch_data[1:].reshape(-1, self.nx)
+                rows[2:self.N + 2] = ref[:self.N]
+                rows[self.N + 2] = ref[-1]
+                return
             # Set stage costs
             for i in range(self.N):
                 yref = np.zeros(self.nx + self.nu)
@@ -349,7 +367,50 @@ class PSDFOptimizer:
         json_file = os.path.join(self._codegen.name, "acados_ocp.json")
         self.variables["x"] = "x"
         self.variables["u"] = "u"
+        if getattr(self.param, "batch_solver_updates", False):
+            self._configure_batch_update()
         self.solver = AcadosOcpSolver(self.ocp, json_file=json_file)
+
+    def _configure_batch_update(self):
+        """Build the custom update alongside this solver's generated acados code."""
+        dest = Path(self.ocp.code_export_directory)
+        dest.mkdir(parents=True, exist_ok=True)
+        opts = self.ocp.solver_options
+        opts.custom_update_copy = False
+        opts.custom_update_filename = "psdf_update.c"
+        opts.custom_update_header_filename = "psdf_update.h"
+        for name in (opts.custom_update_filename, opts.custom_update_header_filename):
+            source = Path(__file__).with_name("acados") / (name + ".in")
+            text = source.read_text().replace("@MODEL@", self.ocp.model.name)
+            text = text.replace("@TRUST_STAGES@", str(self.last_trust_stage))
+            (dest / name).write_text(text)
+
+        # Completion flag, x0, half-width, N stage references, terminal reference,
+        # then the nominal poses for the bounded stages. Match acados' initial yref.
+        self._batch_data = np.empty(1 + self.nx * (self.N + 3 + self.last_trust_stage))
+        rows = self._batch_data[1:].reshape(-1, self.nx)
+        rows[1] = self.pose_half_width
+        rows[2:self.N + 2] = self.ocp.cost.yref[:self.nx]
+        rows[self.N + 2] = self.ocp.cost.yref_e
+
+    def _update_state_bounds(self, nominal):
+        if self._batch_data is not None:
+            data = self._batch_data
+            rows = data[1:].reshape(-1, self.nx)
+            rows[0] = self.state._x
+            rows[self.N + 3:] = nominal[1:self.last_trust_stage + 1]
+            # Some acados templates discard the C callback's return value.
+            # The callback clears this flag only after every setter succeeds.
+            data[0] = 1.
+            self.solver.custom_update(data)
+            if data[0] != 0.:
+                raise RuntimeError("acados failed to update references and state bounds")
+            return
+        self.solver.set(0, "lbx", self.state._x)
+        self.solver.set(0, "ubx", self.state._x)
+        for stage in range(1, self.last_trust_stage + 1):
+            self.solver.constraints_set(stage, "lbx", nominal[stage] - self.pose_half_width)
+            self.solver.constraints_set(stage, "ubx", nominal[stage] + self.pose_half_width)
 
     def apply_slowdown(self, v_scale: float = 1.0, omega_scale: float = 1.0):
         """Apply runtime slowdown by scaling input bounds across all stages.
@@ -533,17 +594,32 @@ class PSDFOptimizer:
         if self.state is None:
             return
         rospy.loginfo("MPC state: %s, control: %s", self.state._x, self.state._u)
-        if self.psdf_wrapper is None:
+        if self.psdf_model is None:
             return
         try:
             with self._psdf_lock, torch.no_grad():
-                pose = torch.tensor(self.state._x, dtype=torch.float32,
-                                    device=self.psdf_wrapper.device)
-                distances, _ = self.psdf_wrapper(pose)
-                sdf_value = distances.item()
-            rospy.loginfo("PSDF at current state: %.6f", sdf_value)
+                sdf_value = self.psdf_model.get_params(self.state._x)[3]
+            rospy.loginfo("Signed distance at current state: %.6f", sdf_value)
         except Exception as exc:
-            rospy.logwarn("Failed to evaluate PSDF diagnostics: %s", exc)
+            rospy.logwarn("Failed to evaluate distance diagnostics: %s", exc)
+
+    def _query_and_update_bounds(self, nominal):
+        """Prepare the distance linearization and pose bounds under the scene lock."""
+        # Wall latency until the CPU can use phi and its gradient. On CUDA
+        # independent acados work runs while the query is pending.
+        query_started = time.perf_counter()
+        pending = self.psdf_model.start_params(nominal)
+        try:
+            self._update_state_bounds(nominal)
+        finally:
+            # Drain even if a setter fails before the next callback or solve.
+            if pending is not None:
+                params = pending.finish(dtype=float)
+        if pending is None:
+            query_started = time.perf_counter()
+            params = self.psdf_model.get_params(nominal).astype(float, copy=False)
+        self.last_query_sec = time.perf_counter() - query_started
+        return params
 
     def solve_nlp(self):
         """Linearize about the RTI nominal and solve using the measured x0."""
@@ -552,21 +628,10 @@ class PSDFOptimizer:
         # One N+1 query, including the terminal pose. Keep the same obstacle
         # snapshot through the asynchronous read and the decision to tighten.
         with self._psdf_lock:
-            has_obstacles = self.psdf_wrapper.active_clusters > 0
-            pending = self.psdf_model.start_params(nominal)
-            try:
-                self.solver.set(0, "lbx", self.state._x)
-                self.solver.set(0, "ubx", self.state._x)
-                for stage in range(1, self.last_trust_stage + 1):
-                    self.solver.constraints_set(stage, "lbx", nominal[stage] - self.pose_half_width)
-                    self.solver.constraints_set(stage, "ubx", nominal[stage] + self.pose_half_width)
-            finally:
-                # Drain even if a setter fails before the next callback or solve.
-                if pending is not None:
-                    params = pending.finish(dtype=float)
-            if pending is None:
-                params = self.psdf_model.get_params(nominal).astype(float, copy=False)
-        if has_obstacles:
+            params = self._query_and_update_bounds(nominal)
+            active_clusters = self.psdf_wrapper.active_clusters
+            self.last_active_clusters = active_clusters
+        if active_clusters > 0:
             # [pose, phi, gradient]. Tighten only the intercept on stages 1..Ntr
             # (Eqs. 20-23). Never relax the row in deep penetration.
             phi = params[1:self.last_trust_stage + 1, 3]
@@ -602,6 +667,9 @@ class PSDFOptimizer:
                 x_traj: optimized state trajectory with shape (nx, N+1)
                 info: additional solver information
         """
+        # A failure before the distance query must not reuse the previous count.
+        self.last_active_clusters = None
+        self.last_query_sec = None
         try:
             # Set current state
             self.set_state(state)
@@ -646,10 +714,10 @@ class PSDFOptimizer:
             traceback.print_exc()
             return False, [0.0, 0.0], None, {'error': str(e)}
 
-    def initialize_psdf_model(self, system, obstacles, E_max=100, K_max=20, device=None, *,
+    def initialize_psdf_model(self, system, obstacles, E_max=100, K_max=50, device=None, *,
                               backend="auto"):
         """
-        Initialize PSDF from the robot footprint on the selected device.
+        Initialize the collision query from the robot footprint.
 
         Args:
             system: robot system with geometry
@@ -657,22 +725,26 @@ class PSDFOptimizer:
             E_max: maximum number of edges to handle
             K_max: maximum number of clusters to handle
             device: torch device (defaults to CUDA when available, CPU otherwise)
-            backend: auto (prefer fused CUDA), cuda (require fusion), or torch
+            backend: auto (prefer fused CUDA), cuda, torch, psdf_cpu or gjk_epa_cpu
         """
         if getattr(system, "_geometry", None) is None:
             raise ValueError("System must have a polygonal footprint")
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         vertices = system._geometry.get_ccw_vertices()
         self.r_max = float(np.linalg.norm(vertices, axis=1).max())
-        self.psdf_wrapper = PSDFWrapper(
-            verts=torch.tensor(vertices, dtype=torch.float32, device=self.device),
-            E_max=E_max,
-            K_max=K_max,
-            device=self.device,
-            backend=backend,
-            graph_batch_size=self.N + 1 if self.N is not None else None,
-        )
-        self.psdf_wrapper.warmup_mpc()
+        if backend in CPU_BACKENDS:
+            self.device = "cpu"
+            self.psdf_wrapper = CpuDistanceWrapper(vertices, K_max, E_max, backend)
+        else:
+            self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+            self.psdf_wrapper = PSDFWrapper(
+                verts=torch.tensor(vertices, dtype=torch.float32, device=self.device),
+                E_max=E_max,
+                K_max=K_max,
+                device=self.device,
+                backend=backend,
+                graph_batch_size=self.N + 1 if self.N is not None else None,
+            )
+            self.psdf_wrapper.warmup_mpc()
 
         # The wrapper returns both distance and analytic gradient without autograd.
         self.psdf_model = AnalyticPSDFCasADi(self.psdf_wrapper, device=self.device)

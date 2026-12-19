@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 PSDF-ROS service node
-- Exposes the `/psdf_mpc` service backed by a PSDF-based MPC optimizer.
+- Exposes the `/psdf_mpc` service with PSDF or GJK/EPA distance queries.
 - Subscribes to obstacle inputs (edge clusters or line segments) and publishes RViz markers.
 """
 
@@ -14,7 +14,6 @@ from typing import List
 
 import numpy as np
 import tf2_ros
-import torch
 
 from psdf_ros.msg import EdgeClusters
 from laser_line_extraction.msg import LineSegmentList, LineSegment
@@ -25,9 +24,10 @@ from tf.transformations import euler_from_quaternion, quaternion_from_euler
 from visualization_msgs.msg import Marker
 from diagnostic_msgs.msg import DiagnosticArray
 
+from psdf_ros.core.cpu_distance import CPU_BACKENDS
 from psdf_ros.core.psdf_optimizer import PSDFOptimizer, PSDFOptimizerConfig
 from psdf_ros.core.utils import DifferentialDriveSystem, AckermannSystem, State
-from psdf_ros.core.obstacle_detector import line_segments_to_edgeclusters
+from psdf_ros.core.obstacle_detector import edgeclusters_to_tensors, line_segments_to_edgeclusters
 from psdf_ros.core.ros_params import PsdfRosParams
 from psdf_ros.core.solver_timing import publish_solver_timing
 
@@ -83,6 +83,9 @@ class PSDFRosNode:
         self.timing_pub = (rospy.Publisher(timing_topic, DiagnosticArray, queue_size=100)
                            if timing_topic else None)
         self.timing_run_id = rospy.get_param('~solver_timing_run_id', '')
+        backend = self.optimizer.param.psdf_backend
+        self.timing_planner = rospy.get_param(
+            '~solver_timing_planner', backend if backend in CPU_BACKENDS else 'psdf')
         self.service = rospy.Service('/psdf_mpc', PsdfMpc, self.handle_service)
         # Path to save successful solve times as CSV
         self.solve_times_csv_path = rospy.get_param('~solve_times_csv', os.path.join(os.path.expanduser('~/.ros'), 'psdf_solve_times.csv'))
@@ -114,6 +117,7 @@ class PSDFRosNode:
         cfg.debug = self.params.debug
         cfg.device = rospy.get_param("~device", cfg.device)
         cfg.psdf_backend = rospy.get_param("~psdf_backend", cfg.psdf_backend)
+        cfg.batch_solver_updates = rospy.get_param("~batch_solver_updates", cfg.batch_solver_updates)
 
         Q_vals = list(self.params.Q)
         if len(Q_vals) < state_dim:
@@ -150,7 +154,10 @@ class PSDFRosNode:
         initial_ref = np.zeros((cfg.horizon, state_dim))
         initial_obstacles = []
         self.optimizer.setup(cfg, self.system, initial_ref, initial_obstacles)
-        rospy.loginfo_throttle(1.0, "MPC optimizer (Acados) initialized")
+        graph = getattr(self.optimizer.psdf_wrapper, "_mpc_graph", None)
+        rospy.loginfo("MPC optimizer initialized (backend=%s, device=%s, K_max=%d, "
+                      "mapped_cuda_graph=%s, batch_solver_updates=%s)", cfg.psdf_backend,
+                      self.optimizer.device, cfg.max_clusters, graph is not None, cfg.batch_solver_updates)
 
     def create_system(self, x_init=None, u_init=None):
         """Create robot system from parameters."""
@@ -252,22 +259,7 @@ class PSDFRosNode:
             rospy.logerr(f"[PSDFRosNode] Failed to process EdgeClusters: {e}")
 
     def convert_ros_to_tensors(self, msg: EdgeClusters):
-        """Convert ROS EdgeClusters message to PyTorch tensors."""
-        clusters_A, clusters_B = [], []
-
-        max_clusters = min(len(msg.clusters), self.params.max_clusters)
-        for i in range(max_clusters):
-            cluster = msg.clusters[i]
-            max_segments = min(len(cluster.segments), self.params.max_edges_per_cluster)
-            segments = cluster.segments[:max_segments]
-
-            if segments:
-                A_points = [[seg.x1, seg.y1] for seg in segments]
-                B_points = [[seg.x2, seg.y2] for seg in segments]
-                clusters_A.append(torch.tensor(A_points, dtype=torch.float32))
-                clusters_B.append(torch.tensor(B_points, dtype=torch.float32))
-
-        return clusters_A, clusters_B
+        return edgeclusters_to_tensors(msg, self.params.max_clusters, self.params.max_edges_per_cluster)
 
     def convert_ros_to_markers(self, msg: EdgeClusters, marker_type: str = "LINE_LIST"):
         """Convert ROS EdgeClusters message to visualization markers.
@@ -422,8 +414,10 @@ class PSDFRosNode:
                 solve_success = bool(success)
             finally:
                 duration = time.perf_counter() - solve_started
-                publish_solver_timing(self.timing_pub, 'psdf', self.timing_run_id,
-                                     duration, solve_success, 'PSDFOptimizer.solve')
+                publish_solver_timing(self.timing_pub, self.timing_planner, self.timing_run_id,
+                                     duration, solve_success, 'PSDFOptimizer.solve',
+                                     active_clusters=self.optimizer.last_active_clusters,
+                                     query_sec=self.optimizer.last_query_sec)
 
 
             vehicle_model = self.params.vehicle_model

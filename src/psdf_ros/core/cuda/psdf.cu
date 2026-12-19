@@ -8,7 +8,13 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAStream.h>
+#include <cmath>
+#include <memory>
 #include <torch/library.h>
+#include <torch/csrc/utils/pybind.h>
+#include <pybind11/numpy.h>
+
+namespace py = pybind11;
 
 namespace {
 constexpr unsigned FULL = 0xffffffffu;
@@ -230,13 +236,21 @@ __device__ __forceinline__ Result<T> evaluate_pair(
             (T(.5)*closest.lo+T(.5)*closest.hi)*inv};
 }
 
-template<int W, class T>
+template<int W, class T, bool mapped>
 __global__ void batch_query(
     const XY<T>* A, const XY<T>* B, const bool* valid, const T* poses,
     const XY<T>* V, const XY<T>* N, const T* lengths, const T* poly_min,
     int clusters, int edges, T* params) {
     const int tid = threadIdx.x;
     const T* pose = poses + 3*blockIdx.x;
+    // With mapped I/O, fetch each pose once over PCIe. All lanes then read
+    // the same three values from the block, including the final writer.
+    __shared__ T staged[3];
+    if constexpr (mapped) {
+        if (tid < 3) staged[tid] = pose[tid];
+        __syncthreads();
+        pose = staged;
+    }
     const T c = cos(pose[2]), s = sin(pose[2]);
     const XY<T> origin = {pose[0],pose[1]};
     // Tile large scenes in shared memory. Accumulate obstacle k on lane
@@ -290,49 +304,67 @@ __global__ void batch_query(
 }
 
 using at::Tensor;
-template<int W, class T>
-void launch(const Tensor& A, const Tensor& B, const Tensor& mask, const Tensor& poses,
-            const Tensor& V, const Tensor& N, const Tensor& lengths,
-            const Tensor& poly_min, Tensor& params) {
-    const int batch = poses.size(0), clusters = A.size(0), edges = A.size(1);
-    const int threads = std::clamp(((clusters*W+31)/32)*32, THREADS, 256);
-    auto stream = c10::cuda::getCurrentCUDAStream().stream();
-    batch_query<W,T><<<batch,threads,0,stream>>>(
-        reinterpret_cast<const XY<T>*>(A.data_ptr<T>()),
-        reinterpret_cast<const XY<T>*>(B.data_ptr<T>()),mask.data_ptr<bool>(),poses.data_ptr<T>(),
-        reinterpret_cast<const XY<T>*>(V.data_ptr<T>()),reinterpret_cast<const XY<T>*>(N.data_ptr<T>()),
-        lengths.data_ptr<T>(),poly_min.data_ptr<T>(),clusters,edges,params.data_ptr<T>());
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
 
-Tensor evaluate(
-    const Tensor& A, const Tensor& B, const Tensor& mask, const Tensor& poses,
-    const Tensor& V, const Tensor& N, const Tensor& lengths,
-    const Tensor& poly_min) {
-    TORCH_CHECK(A.is_cuda() && A.dim()==3 && A.size(2)==2 && A.size(0)>0 &&
-                A.size(1)>0 && A.size(1)<=16 && B.sizes()==A.sizes(), "Expected (K,E,2) CUDA edges");
-    TORCH_CHECK(mask.device()==A.device() && mask.is_contiguous() &&
-                mask.scalar_type()==at::kBool && mask.sizes()==A.sizes().slice(0,2), "Invalid mask");
-    TORCH_CHECK(poses.dim()==2 && poses.size(1)==3 && poses.size(0)>0 &&
-                poses.size(0)*A.size(0) < INT_MAX/32, "Invalid batch dimensions");
-    TORCH_CHECK(V.dim()==2 && V.size(0)==4 && V.size(1)==2 && N.sizes()==V.sizes() &&
-                lengths.numel()==4 && poly_min.numel()==4, "Invalid footprint");
-    for (auto arg : {&A,&B,&poses,&V,&N,&lengths,&poly_min}) {
-        TORCH_CHECK(arg->device()==A.device() && arg->is_contiguous() &&
-                    arg->scalar_type()==A.scalar_type(), "Expected matching contiguous inputs");
+// Hold the tensors for the lifetime of a captured graph. The same scene
+// layout is shared by the general tensor API and mapped MPC horizons.
+struct Scene {
+    Tensor A, B, mask, V, N, lengths, poly_min;
+
+    void check(int64_t rows) const {
+        TORCH_CHECK(A.is_cuda() && A.dim()==3 && A.size(2)==2 && A.size(0)>0 &&
+                    A.size(1)>0 && A.size(1)<=16 && B.sizes()==A.sizes(),
+                    "Expected (K,E,2) CUDA edges");
+        TORCH_CHECK(A.scalar_type()==at::kFloat || A.scalar_type()==at::kDouble,
+                    "Expected float32 or float64");
+        TORCH_CHECK(rows>0 && rows<INT_MAX/32 && A.size(0)<INT_MAX/32/rows, "Invalid batch dimensions");
+        TORCH_CHECK(mask.device()==A.device() && mask.scalar_type()==at::kBool &&
+                    mask.sizes()==A.sizes().slice(0,2), "Invalid mask");
+        // A large ROS allocation can expose its first 16 slots without
+        // copying them. No thread addresses a lane beyond the tile width.
+        const auto stride = mask.stride(0);
+        TORCH_CHECK(mask.stride(1)==1 && stride>=A.size(1) && stride<INT_MAX/A.size(0) &&
+                    (stride==A.size(1) || A.size(1)==16), "Invalid obstacle stride");
+        for (auto arg : {&A, &B})
+            TORCH_CHECK(arg->device()==A.device() && arg->scalar_type()==A.scalar_type() &&
+                        arg->stride(0)==2*stride && arg->stride(1)==2 && arg->stride(2)==1,
+                        "Invalid endpoint layout");
+        TORCH_CHECK(V.dim()==2 && V.size(0)==4 && V.size(1)==2 && N.sizes()==V.sizes() &&
+                    lengths.numel()==4 && poly_min.numel()==4, "Invalid footprint");
+        for (auto arg : {&V, &N, &lengths, &poly_min})
+            TORCH_CHECK(arg->device()==A.device() && arg->is_contiguous() &&
+                        arg->scalar_type()==A.scalar_type(), "Invalid footprint layout");
     }
+
+    template<class T, bool mapped>
+    void launch(int rows, const T* poses, T* params, cudaStream_t stream) const {
+        const int clusters = A.size(0), width = A.size(1)<=4 ? 4 : 16;
+        const int threads = std::clamp(((clusters*width+31)/32)*32, THREADS, 256);
+        auto xy = [](const Tensor& t) { return reinterpret_cast<const XY<T>*>(t.data_ptr<T>()); };
+        auto kernel = width==4 ? batch_query<4,T,mapped> : batch_query<16,T,mapped>;
+        kernel<<<rows,threads,0,stream>>>(xy(A), xy(B), mask.data_ptr<bool>(), poses, xy(V), xy(N),
+            lengths.data_ptr<T>(), poly_min.data_ptr<T>(), clusters, mask.stride(0), params);
+    }
+};
+
+Tensor evaluate(const Tensor& A, const Tensor& B, const Tensor& mask, const Tensor& poses,
+                const Tensor& V, const Tensor& N, const Tensor& lengths, const Tensor& poly_min) {
+    Scene scene{A,B,mask,V,N,lengths,poly_min};
+    TORCH_CHECK(poses.dim()==2 && poses.size(1)==3 && poses.device()==A.device() &&
+                poses.is_contiguous() && poses.scalar_type()==A.scalar_type(), "Invalid CUDA poses");
+    const auto rows = poses.size(0);
+    scene.check(rows);
     const c10::cuda::CUDAGuard guard(A.device());
-    auto params = at::empty({poses.size(0),7},A.options());
-    if (A.scalar_type()==at::kFloat) {
-        if (A.size(1)<=4) launch<4,float>(A,B,mask,poses,V,N,lengths,poly_min,params);
-        else launch<16,float>(A,B,mask,poses,V,N,lengths,poly_min,params);
-    } else {
-        TORCH_CHECK(A.scalar_type()==at::kDouble, "Expected float32 or float64");
-        if (A.size(1)<=4) launch<4,double>(A,B,mask,poses,V,N,lengths,poly_min,params);
-        else launch<16,double>(A,B,mask,poses,V,N,lengths,poly_min,params);
-    }
+    Tensor params = at::empty({rows,7}, A.options());
+    auto stream = c10::cuda::getCurrentCUDAStream().stream();
+    if (A.scalar_type()==at::kFloat)
+        scene.launch<float,false>(rows, poses.data_ptr<float>(), params.data_ptr<float>(), stream);
+    else
+        scene.launch<double,false>(rows, poses.data_ptr<double>(), params.data_ptr<double>(), stream);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return params;
 }
+
+#include "mpc_engine.cuh"
 } // namespace
 
 TORCH_LIBRARY(psdf_ros_witness_2d, m) {
@@ -340,4 +372,13 @@ TORCH_LIBRARY(psdf_ros_witness_2d, m) {
 }
 TORCH_LIBRARY_IMPL(psdf_ros_witness_2d, CUDA, m) {
     m.impl("evaluate", &evaluate);
+}
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    py::class_<Engine>(m, "_Engine")
+        .def("start", &Engine::start)
+        .def("finish", &Engine::finish)
+        .def("close", &Engine::close)
+        .def_readonly("pending", &Engine::pending);
+    m.def("create_mpc", &create_mpc);
 }

@@ -1,0 +1,104 @@
+{
+  "source": "detections.jsonl",
+  "warmup_included": 30,
+  "first_scan_ns": 1330000000,
+  "last_scan_ns": 43200000000,
+  "results": [
+    {
+      "active_clusters": 5,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    },
+    {
+      "active_clusters": 10,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    },
+    {
+      "active_clusters": 20,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    },
+    {
+      "active_clusters": 30,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    },
+    {
+      "active_clusters": 40,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    },
+    {
+      "active_clusters": 50,
+      "frames": 230,
+      "horizon": 15,
+      "acados_status_counts": {
+        "0": 230
+      },
+      "bit_exact_cycles": {
+        "status": 230,
+        "psdf_raw": 230,
+        "acados_params": 230,
+        "command": 230,
+        "controls": 230,
+        "trajectory": 230
+      }
+    }
+  ]
+}

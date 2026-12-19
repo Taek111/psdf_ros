@@ -2,7 +2,7 @@
 
 import unittest
 
-from psdf_ros.core.experiment import controller_metrics, summarize
+from psdf_ros.core.experiment import controller_metrics, summarize, validate_config
 
 
 def trial(run_id, count, result="success", planner="psdf", task="A_to_B"):
@@ -15,6 +15,24 @@ def call(run_id, ms, ok=True, planner="psdf"):
 
 
 class ExperimentTimingTests(unittest.TestCase):
+    def test_mpc_backends_keep_separate_solver_samples(self):
+        planners = ["psdf", "psdf_cpu", "gjk_epa_cpu"]
+        config = dict(frame_id="map", planners=planners, limits={},
+                      poses={p: dict(x=i, y=0, z=0, yaw=0) for i, p in enumerate("AB")},
+                      tasks=[dict(name="A_to_B", start="A", goal="B", trials=1)])
+        self.assertEqual(validate_config(config)["planners"], planners)
+        trials, samples = [], []
+        for ms, planner in enumerate(planners, 1):
+            row = trial(str(ms), 0, planner=planner)
+            row.update(solver_sample_count=1, solver_time_mean_sec=ms / 1000,
+                       solver_time_stddev_sec=0, solver_time_max_sec=ms / 1000)
+            trials.append(row)
+            samples.append(call(str(ms), ms, planner=planner))
+        samples.append(call("2", 500, planner="psdf"))
+        rows = summarize(trials, solver_calls=samples)
+        self.assertEqual({r["planner"]: r["solver_time_p95_sec"] for r in rows},
+                         {"psdf": 0.001, "psdf_cpu": 0.002, "gjk_epa_cpu": 0.003})
+
     def test_pooled_calls_include_failed_returns_and_failed_trials(self):
         trials = [trial("a", 3), trial("b", 1, "failure"), trial("c", 1, "error")]
         calls = [call("a", 1), call("a", 2), call("a", 3), call("b", 10, False),

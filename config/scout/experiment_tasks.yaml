@@ -1,6 +1,8 @@
 # PSDF runs 20 trials per segment, 60 trials in total.
-# Use [psdf, teb, rda] to compare all three with instrumented TEB and RDA installed.
+# Use [psdf, psdf_cpu, gjk_epa_cpu] to compare all three MPC backends.
+# Add teb and rda when instrumented TEB and RDA are installed.
 # Nominal poses; autorun adds Gaussian x/y/yaw noise before each trial reset.
+# Set initial_pose_seed for identical reset perturbations across backends.
 frame_id: map
 robot_model_name: scout
 planners: [psdf]

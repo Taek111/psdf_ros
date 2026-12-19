@@ -6,7 +6,8 @@ import statistics
 from collections import defaultdict, deque
 
 
-PLANNERS = ("psdf", "teb", "rda")
+PSDF_SERVICE_PLANNERS = ("psdf", "psdf_cpu", "gjk_epa_cpu")
+PLANNERS = PSDF_SERVICE_PLANNERS + ("teb", "rda")
 
 
 def validate_config(config, trials_override=0):
@@ -29,7 +30,7 @@ def validate_config(config, trials_override=0):
     if not planners or len(set(planners)) != len(planners):
         raise ValueError("planners must be a nonempty, unique list")
     if any(planner not in PLANNERS for planner in planners):
-        raise ValueError("Supported planners: psdf, teb, rda")
+        raise ValueError("Supported planners: " + ", ".join(PLANNERS))
     poses = config.get("poses", {})
     for name, pose in poses.items():
         if any(not math.isfinite(float(pose[key])) for key in ("x", "y", "z", "yaw")):
